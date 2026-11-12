@@ -77,6 +77,12 @@ func DialKCP(ctx context.Context, dest net.Destination, streamSettings *internet
 
 	if config := tls.ConfigFromStreamSettings(streamSettings); config != nil {
 		iConn = tls.Client(iConn, config.GetTLSConfig(tls.WithDestination(dest)))
+		hctx, cancel := context.WithTimeout(ctx, config.HandshakeTimeout())
+		defer cancel()
+		if err := iConn.(*tls.Conn).HandshakeContext(hctx); err != nil {
+			iConn.Close()
+			return nil, errors.New("failed to complete TLS handshake").Base(err)
+		}
 	}
 
 	return iConn, nil

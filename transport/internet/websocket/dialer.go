@@ -54,7 +54,7 @@ func dialWebSocket(ctx context.Context, dest net.Destination, streamSettings *in
 		},
 		ReadBufferSize:   4 * 1024,
 		WriteBufferSize:  4 * 1024,
-		HandshakeTimeout: time.Second * 8,
+		HandshakeTimeout: time.Second * 16,
 	}
 
 	protocol := "ws"
@@ -86,7 +86,9 @@ func dialWebSocket(ctx context.Context, dest net.Destination, streamSettings *in
 
 			// TLS and apply the handshake
 			cn := tls.UClient(pconn, tlsConfig, fingerprint).(*tls.UConn)
-			if err := cn.WebsocketHandshakeContext(ctx); err != nil {
+			hctx, hcancel := tls.HandshakeTimeoutContext(ctx, tConfig.HandshakeTimeout())
+			defer hcancel()
+			if err := cn.WebsocketHandshakeContext(hctx); err != nil {
 				cn.Close()
 				return nil, err
 			}

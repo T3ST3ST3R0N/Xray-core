@@ -122,14 +122,20 @@ func createHTTPClient(dest net.Destination, streamSettings *internet.MemoryStrea
 		}
 	} else if gotlsConfig != nil {
 		handshake = func(ctxInner context.Context, conn net.Conn) (net.Conn, error) {
+			hctx, hcancel := tls.HandshakeTimeoutContext(ctxInner, tlsConfig.HandshakeTimeout())
+			defer hcancel()
 			if fingerprint := tls.GetFingerprint(tlsConfig.Fingerprint); fingerprint != nil {
 				conn = tls.UClient(conn, gotlsConfig, fingerprint)
-				if err := conn.(*tls.UConn).HandshakeContext(ctxInner); err != nil {
+				if err := conn.(*tls.UConn).HandshakeContext(hctx); err != nil {
 					conn.Close()
 					return nil, err
 				}
 			} else {
 				conn = tls.Client(conn, gotlsConfig)
+				if err := conn.(*tls.Conn).HandshakeContext(hctx); err != nil {
+					conn.Close()
+					return nil, err
+				}
 			}
 			return conn, nil
 		}

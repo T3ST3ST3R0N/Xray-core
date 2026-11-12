@@ -66,15 +66,22 @@ func dialhttpUpgrade(ctx context.Context, dest net.Destination, streamSettings *
 	if tConfig != nil {
 		tlsConfig := tConfig.GetTLSConfig(tls.WithDestination(dest), tls.WithNextProto("http/1.1"))
 		handshake = func(ctx context.Context, pconn net.Conn) (net.Conn, error) {
+			hctx, hcancel := tls.HandshakeTimeoutContext(ctx, tConfig.HandshakeTimeout())
+			defer hcancel()
 			if fingerprint := tls.GetFingerprint(tConfig.Fingerprint); fingerprint != nil {
 				conn := tls.UClient(pconn, tlsConfig, fingerprint)
-				if err := conn.(*tls.UConn).WebsocketHandshakeContext(ctx); err != nil {
+				if err := conn.(*tls.UConn).WebsocketHandshakeContext(hctx); err != nil {
 					conn.Close()
 					return nil, err
 				}
 				return conn, nil
 			}
-			return tls.Client(pconn, tlsConfig), nil
+			conn := tls.Client(pconn, tlsConfig)
+			if err := conn.(*tls.Conn).HandshakeContext(hctx); err != nil {
+				conn.Close()
+				return nil, err
+			}
+			return conn, nil
 		}
 		requestURL.Scheme = "https"
 	} else {
