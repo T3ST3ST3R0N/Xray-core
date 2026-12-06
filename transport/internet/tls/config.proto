@@ -89,8 +89,9 @@ message Config {
 
   bool use_system_ca = 23;
 
+  // Fork-only fields are numbered from 1000 so they never take upstream's next numbers.
   // TlsHandshakeTimeout bounds the TLS handshake, in milliseconds. 0 or unset
   // uses the default of 16000 (16 s). It applies to uTLS and native Go TLS
   // alike.
-  int32 tls_handshake_timeout = 24;
+  int32 tls_handshake_timeout = 1000;
 }

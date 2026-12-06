@@ -30,9 +30,10 @@ message Config {
   string spider_x = 26;
   repeated int64 spider_y = 27;
 
+  // Fork-only fields are numbered from 1000 so they never take upstream's next numbers.
   // TlsHandshakeTimeout bounds the client's REALITY handshake, in
   // milliseconds. 0 or unset uses the default of 16000 (16 s).
-  int32 tls_handshake_timeout = 28;
+  int32 tls_handshake_timeout = 1000;
 
   string master_key_log = 31;
 }

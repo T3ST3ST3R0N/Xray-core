@@ -85,5 +85,6 @@ message Config {
   Fragment fragment = 5;
   repeated Noise noises = 7;
   repeated FirewallConfig firewall = 8;
-  Close close = 9;
+  // Fork-only fields are numbered from 1000 so they never take upstream's next numbers.
+  Close close = 1000;
 }

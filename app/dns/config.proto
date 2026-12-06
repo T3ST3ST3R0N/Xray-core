@@ -77,6 +77,7 @@ message Config {
 
   string script = 15;
 
+  // Fork-only fields are numbered from 1000 so they never take upstream's next numbers.
   // When true, FakeDNS queries (option.FakeEnable) skip the static hosts lookup. Default false.
-  bool skipHostsWhenFakeEnable = 16;
+  bool skipHostsWhenFakeEnable = 1000;
 }
