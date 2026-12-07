@@ -53,6 +53,8 @@ type fallbackConn struct {
 	armed     bool // still buffering; fallback still possible
 	committed bool // a byte arrived, or we fell over, or we gave up — no (further) fallback
 	swapped   bool // switched to the fallback conn
+	falling   bool // fallOver is dialing the fallback and replaying buf; Read and Write wait
+	closed    bool // Close was called; a fallback conn dialed after it is closed too
 
 	dest         net.Destination
 	tag          string
@@ -104,19 +106,22 @@ func (c *fallbackConn) watchWait() {
 	defer t.Stop()
 	select {
 	case <-t.C:
+		// Checked and closed under the lock, so a response that commits the conn
+		// first is never cut off.
 		c.mu.Lock()
-		inner := c.inner
-		fire := !c.committed && !c.swapped
-		c.mu.Unlock()
-		if fire {
-			inner.Close() // unblock the blocked Read; it will fall over
+		if !c.committed && !c.swapped && !c.falling {
+			c.inner.Close() // unblock the blocked Read; it will fall over
 		}
+		c.mu.Unlock()
 	case <-c.waitStop:
 	}
 }
 
 func (c *fallbackConn) Write(p []byte) (int, error) {
 	c.mu.Lock()
+	for c.falling {
+		c.cond.Wait()
+	}
 	if c.armed && !c.committed {
 		if len(c.buf)+len(p) > c.maxBuf {
 			c.armed = false // request too large to replay; disarm fallback
@@ -133,27 +138,21 @@ func (c *fallbackConn) Write(p []byte) (int, error) {
 	if err == nil || wasSwapped {
 		return n, err
 	}
-	// Primary write failed before commit. Nudge a (possibly blocked) Read to fall
-	// over by closing the conn, then wait for the swap.
-	c.mu.Lock()
-	if c.committed {
-		c.mu.Unlock()
-		return n, err
-	}
-	inner.Close()
-	for !c.swapped && !c.committed {
-		c.cond.Wait()
-	}
-	swapped := c.swapped
-	c.mu.Unlock()
-	if swapped {
-		return len(p), nil // p was buffered and replayed onto the fallback conn
+	// The primary failed before any response. Fall over here rather than wait for a
+	// Read, which may never come: a TLS handshake writes before it reads. Whenever the
+	// fallback succeeds, p was in the replayed buffer, since a disarmed conn never falls
+	// over.
+	if c.fallOver() {
+		return len(p), nil
 	}
 	return n, err
 }
 
 func (c *fallbackConn) Read(p []byte) (int, error) {
 	c.mu.Lock()
+	for c.falling {
+		c.cond.Wait()
+	}
 	inner := c.inner
 	done := c.committed
 	c.mu.Unlock()
@@ -166,6 +165,7 @@ func (c *fallbackConn) Read(p []byte) (int, error) {
 		if !c.committed {
 			c.committed = true
 			c.armed = false
+			c.buf = nil
 			c.cond.Broadcast()
 		}
 		c.mu.Unlock()
@@ -175,68 +175,73 @@ func (c *fallbackConn) Read(p []byte) (int, error) {
 	if err == nil {
 		return 0, nil
 	}
-	return c.fallback(p, err)
+	if c.fallOver() {
+		return c.current().Read(p)
+	}
+	return 0, err
 }
 
-// fallback runs when the underlying conn returned 0 bytes + an error (or was
-// closed by watchWait / a failed Write) before any response was received.
-func (c *fallbackConn) fallback(p []byte, origErr error) (int, error) {
+// fallOver moves the connection to the fallback outbound once, when the primary has
+// failed before any response (FIN/RST/error, or closed by watchWait): it dials the
+// fallback, replays the buffered request and swaps the fallback in. Read and Write wait
+// while it runs, so nothing written meanwhile reaches the dead primary or misses the
+// replay; concurrent callers wait for its outcome. It reports whether the connection
+// now runs over the fallback.
+func (c *fallbackConn) fallOver() bool {
 	c.mu.Lock()
-	if c.committed || c.swapped {
-		inner := c.inner
-		c.mu.Unlock()
-		return inner.Read(p)
+	for c.falling {
+		c.cond.Wait()
 	}
-	if !c.armed || c.tag == "" || c.dialOutbound == nil {
-		c.committed = true // disarmed (overflow) / no fallback configured: give up
+	if c.swapped {
+		c.mu.Unlock()
+		return true
+	}
+	if c.committed || !c.armed {
+		c.committed = true // disarmed (overflow), no fallback configured, or closed: give up
 		c.cond.Broadcast()
 		c.mu.Unlock()
 		c.stopWait()
-		return 0, origErr
+		return false
 	}
+	c.falling = true
 	replay := c.buf
 	oldInner := c.inner
 	c.mu.Unlock()
+	c.stopWait()
+	oldInner.Close()
 
 	target := c.dest
 	if c.primaryDest != nil {
 		target = *c.primaryDest
 	}
 	newConn, err := c.dialOutbound(c.tag, target)
-	if err != nil {
-		c.fail()
-		return 0, origErr
-	}
-	if len(replay) > 0 {
-		if _, werr := newConn.Write(replay); werr != nil {
+	if err == nil && len(replay) > 0 {
+		if _, err = newConn.Write(replay); err != nil {
 			newConn.Close()
-			c.fail()
-			return 0, origErr
 		}
 	}
+
 	c.mu.Lock()
-	c.inner = newConn
-	c.swapped = true
+	defer c.mu.Unlock()
+	c.falling = false
 	c.committed = true // one-shot: no further fallback on this conn
 	c.buf = nil
 	c.cond.Broadcast()
-	c.mu.Unlock()
-	c.stopWait()
-	oldInner.Close()
-	return newConn.Read(p)
-}
-
-// fail marks the fallback abandoned (propagate errors, wake any blocked Write).
-func (c *fallbackConn) fail() {
-	c.mu.Lock()
-	c.committed = true
-	c.cond.Broadcast()
-	c.mu.Unlock()
-	c.stopWait()
+	if err != nil {
+		return false
+	}
+	if c.closed {
+		newConn.Close()
+		return false
+	}
+	c.inner = newConn
+	c.swapped = true
+	return true
 }
 
 func (c *fallbackConn) Close() error {
 	c.mu.Lock()
+	c.closed = true
 	c.committed = true
 	inner := c.inner
 	c.cond.Broadcast()

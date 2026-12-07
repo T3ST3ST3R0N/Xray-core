@@ -1,7 +1,10 @@
 package internet
 
 import (
+	"bytes"
 	"io"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -113,5 +116,163 @@ func TestFallbackPassPrimaryConnAddressWithoutTCPAddr(t *testing.T) {
 	}
 	if gotDest.Address.String() != "example.com" {
 		t.Fatalf("expected original domain target, got %v", gotDest)
+	}
+}
+
+// recConn records what is written to it and whether it was closed.
+type recConn struct {
+	mu       sync.Mutex
+	written  bytes.Buffer
+	closed   bool
+	writeErr error
+	readErr  error
+	readData []byte
+}
+
+func (c *recConn) Read(b []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.readData) > 0 {
+		n := copy(b, c.readData)
+		c.readData = c.readData[n:]
+		return n, nil
+	}
+	if c.readErr != nil {
+		return 0, c.readErr
+	}
+	return 0, io.EOF
+}
+
+func (c *recConn) Write(b []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.writeErr != nil {
+		return 0, c.writeErr
+	}
+	return c.written.Write(b)
+}
+
+func (c *recConn) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
+	return nil
+}
+
+func (c *recConn) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.written.String()
+}
+
+func (c *recConn) isClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
+func (c *recConn) LocalAddr() net.Addr                { return nil }
+func (c *recConn) RemoteAddr() net.Addr               { return nil }
+func (c *recConn) SetDeadline(t time.Time) error      { return nil }
+func (c *recConn) SetReadDeadline(t time.Time) error  { return nil }
+func (c *recConn) SetWriteDeadline(t time.Time) error { return nil }
+
+var fallbackTestDest = net.TCPDestination(net.DomainAddress("example.com"), 443)
+
+// A write made while the fallback is being dialed must reach the fallback, after the
+// replayed request, and never the dead primary.
+func TestFallbackReplaysWritesMadeDuringTheDial(t *testing.T) {
+	primary := &recConn{readErr: io.ErrUnexpectedEOF}
+	fb := &recConn{readData: []byte("ok")}
+	dialing, release := make(chan struct{}), make(chan struct{})
+	conn := newFallbackConn(primary, fallbackTestDest, "fb", defaultFallbackBuffer, 0, false,
+		func(string, net.Destination) (net.Conn, error) {
+			close(dialing)
+			<-release
+			return fb, nil
+		})
+
+	if _, err := conn.Write([]byte("hello ")); err != nil {
+		t.Fatal(err)
+	}
+	readDone := make(chan error, 1)
+	go func() {
+		_, err := conn.Read(make([]byte, 8))
+		readDone <- err
+	}()
+	<-dialing
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := conn.Write([]byte("world"))
+		writeDone <- err
+	}()
+	time.Sleep(50 * time.Millisecond) // the Write arrives while the dial is pending
+	close(release)
+
+	if err := <-readDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-writeDone; err != nil {
+		t.Fatal(err)
+	}
+	if got := fb.String(); got != "hello world" {
+		t.Fatalf("fallback got %q, want %q", got, "hello world")
+	}
+	if got := primary.String(); got != "hello " {
+		t.Fatalf("primary got %q after the fallback started", got)
+	}
+}
+
+// A failed write falls over by itself; it must not wait for a Read that never comes.
+func TestFallbackFallsOverOnAFailedWriteWithoutARead(t *testing.T) {
+	primary := &recConn{writeErr: syscall.ECONNRESET}
+	fb := &recConn{}
+	conn := newFallbackConn(primary, fallbackTestDest, "fb", defaultFallbackBuffer, 0, false,
+		func(string, net.Destination) (net.Conn, error) { return fb, nil })
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := conn.Write([]byte("hello"))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Write hung waiting for a Read")
+	}
+	if got := fb.String(); got != "hello" {
+		t.Fatalf("fallback got %q, want the replayed request", got)
+	}
+}
+
+// Closing the conn while the fallback is being dialed must close the fallback conn too.
+func TestFallbackCloseDuringTheDialClosesTheFallback(t *testing.T) {
+	primary := &recConn{readErr: io.ErrUnexpectedEOF}
+	fb := &recConn{}
+	dialing, release := make(chan struct{}), make(chan struct{})
+	conn := newFallbackConn(primary, fallbackTestDest, "fb", defaultFallbackBuffer, 0, false,
+		func(string, net.Destination) (net.Conn, error) {
+			close(dialing)
+			<-release
+			return fb, nil
+		})
+
+	readDone := make(chan error, 1)
+	go func() {
+		_, err := conn.Read(make([]byte, 8))
+		readDone <- err
+	}()
+	<-dialing
+	conn.Close()
+	close(release)
+
+	if err := <-readDone; err == nil {
+		t.Fatal("Read succeeded on a closed conn")
+	}
+	if !fb.isClosed() {
+		t.Fatal("the fallback conn dialed during Close was left open")
 	}
 }
