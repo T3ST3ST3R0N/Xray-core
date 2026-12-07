@@ -133,16 +133,10 @@ func (c *dialModeConn) writeOOB(raw syscall.RawConn, p []byte, oobByte byte) (in
 		return 0, sendErr
 	}
 	c.sent += uint64(sent)
-	// The extra urgent byte is ours, so never report it as the caller's.
-	if sent > len(p) {
-		sent = len(p)
-	}
-	if sent < len(p) {
-		// A short send is unlikely on these leading writes, but deliver whatever
-		// payload is left over the normal path so no data is lost.
-		m, e := c.Conn.Write(p[sent:])
-		c.sent += uint64(m)
-		return sent + m, e
+	if sent < len(data) {
+		// The urgent mark went on the last byte the kernel took, which is the caller's, and a
+		// peer that handles urgent data drops it from the stream: the connection is broken.
+		return 0, errors.New("dialMode oob: urgent data sent short (", sent, " of ", len(data), " bytes)")
 	}
 	return len(p), nil
 }
