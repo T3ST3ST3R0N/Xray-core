@@ -110,7 +110,13 @@ func (c *mergeConn) flushLocked() error {
 	return nil
 }
 
+// closeFlushTimeout bounds how long Close waits to send what is still buffered.
+const closeFlushTimeout = time.Second
+
 func (c *mergeConn) Close() error {
+	// A write stalled by the peer holds c.mu. The deadline ends it, and bounds the flush
+	// below, so Close cannot hang behind it and leak the conn.
+	_ = c.Conn.SetWriteDeadline(time.Now().Add(closeFlushTimeout))
 	c.mu.Lock()
 	c.closed = true
 	c.epoch++
