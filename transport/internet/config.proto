@@ -160,7 +160,8 @@ message SocketConfig {
   repeated string trusted_x_forwarded_for = 23;
 
   // Fork-only fields are numbered from 1000 so they never take upstream's next numbers.
-  // DialMode selects which code DefaultSystemDialer.Dial runs, e.g. "code-1".
+  // DialMode is a ";"-separated list of options for the first writes of a dialed TCP
+  // connection, e.g. "oob.0;ttl.1,10". See dialmode.go.
   // Empty selects the default code.
   string dial_mode = 1000;
 

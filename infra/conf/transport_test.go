@@ -161,20 +161,23 @@ func TestSocketConfig(t *testing.T) {
 		t.Fatalf("unexpected parsed TFO value, which should be -1")
 	}
 
-	// test "dialMode": "custom", the value is passed through as-is
+	// test "dialMode": a valid value is passed through as-is
 	expectedOutput = &internet.SocketConfig{
-		DialMode:      "custom",
+		DialMode:      "oob.0;ttl.1,10",
 		HappyEyeballs: &internet.HappyEyeballsConfig{Interleave: 1, TryDelayMs: 0, PrioritizeIpv6: false, MaxConcurrentTry: 4},
 	}
 	runMultiTestCase(t, []TestCase{
 		{
 			Input: `{
-				"dialMode": "custom"
+				"dialMode": "oob.0;ttl.1,10"
 			}`,
 			Parser: createParser(),
 			Output: expectedOutput,
 		},
 	})
+	if _, err := createParser()(`{"dialMode": "custom"}`); err == nil {
+		t.Fatal(`expected an error for "dialMode": "custom"`)
+	}
 }
 
 func TestSocketConfigHappyEyeballsSuccessDefinition(t *testing.T) {

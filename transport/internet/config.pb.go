@@ -748,7 +748,8 @@ type SocketConfig struct {
 	HappyEyeballs              *HappyEyeballsConfig `protobuf:"bytes,22,opt,name=happy_eyeballs,json=happyEyeballs,proto3" json:"happy_eyeballs,omitempty"`
 	TrustedXForwardedFor       []string             `protobuf:"bytes,23,rep,name=trusted_x_forwarded_for,json=trustedXForwardedFor,proto3" json:"trusted_x_forwarded_for,omitempty"`
 	// Fork-only fields are numbered from 1000 so they never take upstream's next numbers.
-	// DialMode selects which code DefaultSystemDialer.Dial runs, e.g. "code-1".
+	// DialMode is a ";"-separated list of options for the first writes of a dialed TCP
+	// connection, e.g. "oob.0;ttl.1,10". See dialmode.go.
 	// Empty selects the default code.
 	DialMode string `protobuf:"bytes,1000,opt,name=dial_mode,json=dialMode,proto3" json:"dial_mode,omitempty"`
 	// TcpKeepAliveCount is the maximum number of keepalive probes TCP sends

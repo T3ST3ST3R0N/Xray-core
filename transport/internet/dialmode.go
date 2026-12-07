@@ -116,6 +116,13 @@ func parseDialMode(dialMode string) (*dialModeOptions, error) {
 	return opts, nil
 }
 
+// ValidateDialMode reports what is wrong with dialMode, so a config can be rejected when it
+// is loaded rather than on every dial.
+func ValidateDialMode(dialMode string) error {
+	_, err := parseDialMode(dialMode)
+	return err
+}
+
 // splitDialModeOption splits "<name>[4|6].<list>" into its name, its IP family ("", "4"
 // or "6") and its list.
 func splitDialModeOption(entry string) (name, family, list string, ok bool) {

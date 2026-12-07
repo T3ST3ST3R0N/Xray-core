@@ -190,6 +190,12 @@ func (c *SocketConfig) Build() (*internet.SocketConfig, error) {
 		}
 	}
 
+	if c.DialMode != "" {
+		if err := internet.ValidateDialMode(c.DialMode); err != nil {
+			return nil, err
+		}
+	}
+
 	var fallback *internet.FallbackConfig
 	if c.Fallback != nil {
 		if c.Fallback.FailedDialFallbackDialerProxy == "" && c.Fallback.NoResponseFallbackDialerProxy == "" && c.Fallback.NoIPFallbackDialerProxy == "" {
