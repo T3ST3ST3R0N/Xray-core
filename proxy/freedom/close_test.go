@@ -30,6 +30,34 @@ type nopCloser struct{}
 
 func (nopCloser) Close() error { return nil }
 
+func rewriteOnce(t *testing.T, config *Close, request string) string {
+	t.Helper()
+	out := &lockedBuffer{}
+	if _, err := NewCloseWriter(context.Background(), out, nopCloser{}, config).Write([]byte(request)); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
+}
+
+// rewriteHost must not add a second Host when setHeaders or overrideHeaders also write one.
+func TestCloseRewriteHostWithHostInSetHeaders(t *testing.T) {
+	const request = "GET / HTTP/1.1\r\nHost: origin.example\r\n\r\n"
+	for _, config := range []*Close{
+		{RewriteHost: "front.example", SetHeaders: map[string]string{"Host": "set.example"}},
+		{RewriteHost: "front.example", OverrideHeaders: map[string]string{"host": "set.example"}},
+	} {
+		got := rewriteOnce(t, config, request)
+		if lower := strings.ToLower(got); strings.Count(lower, "\r\nhost:") != 1 || !strings.Contains(lower, "\r\nhost: set.example\r\n") {
+			t.Fatalf("want one Host: set.example, got %q", got)
+		}
+	}
+
+	got := rewriteOnce(t, &Close{OriginalHostHeader: "X-Original-Host", SetHeaders: map[string]string{"Host": "set.example"}}, request)
+	if strings.Count(strings.ToLower(got), "\r\nhost:") != 1 || !strings.Contains(got, "\r\nX-Original-Host: origin.example\r\n") {
+		t.Fatalf("want one Host and the original host header, got %q", got)
+	}
+}
+
 // With the default timeout, headers split across two writes a round trip apart are still rewritten.
 func TestCloseWaitsForHeadersSplitAcrossWrites(t *testing.T) {
 	out := &lockedBuffer{}

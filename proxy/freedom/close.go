@@ -380,12 +380,15 @@ func (c *CloseWriter) rewriteFirstRequest(raw []byte) (out []byte, shouldClose b
 
 		if doHost && bytes.HasPrefix(lower, []byte("host:")) {
 			originalHost := bytes.TrimSpace(line[len("host:"):])
-			out = append(out, closeCRLF...)
-			out = append(out, []byte("Host: ")...)
-			if c.rewriteHost != "" {
-				out = append(out, []byte(c.rewriteHost)...)
-			} else {
-				out = append(out, originalHost...)
+			// A Host named in setHeaders, overrideHeaders or removeHeaders is theirs to write.
+			if !c.removeNames["host"] {
+				out = append(out, closeCRLF...)
+				out = append(out, []byte("Host: ")...)
+				if c.rewriteHost != "" {
+					out = append(out, []byte(c.rewriteHost)...)
+				} else {
+					out = append(out, originalHost...)
+				}
 			}
 			if c.originalHostHeader != "" {
 				out = append(out, closeCRLF...)
