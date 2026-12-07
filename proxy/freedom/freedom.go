@@ -466,7 +466,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 			// rewrite). It wraps the write path above TLS, so it sees the plaintext request.
 			if h.config.Close != nil {
 				errors.LogDebug(ctx, "CLOSE", h.config.Close.TimeoutMs, h.config.Close.CloseOnTimeout, h.config.Close.CloseOnNonHttp, h.config.Close.CloseOnNoHost, h.config.Close.RewriteHost, h.config.Close.OriginalHostHeader)
-				tcpWriter = NewCloseWriter(tcpWriter, conn, h.config.Close)
+				tcpWriter = NewCloseWriter(ctx, tcpWriter, conn, h.config.Close)
 			}
 			writer = buf.NewWriter(tcpWriter)
 		} else {

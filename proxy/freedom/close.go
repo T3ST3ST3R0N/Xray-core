@@ -2,12 +2,14 @@ package freedom
 
 import (
 	"bytes"
-	"errors"
+	"context"
 	"io"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/xtls/xray-core/common/errors"
 )
 
 // The "close" feature rewrites the FIRST HTTP/1.x request freedom writes to the target. freedom
@@ -17,7 +19,9 @@ import (
 // request-splitter (add_connection_close), request direction only.
 
 const (
-	closeDefaultTimeoutMs = 30
+	// closeDefaultTimeoutMs leaves room for a request whose headers arrive in two packets, one
+	// round trip apart (Nagle's algorithm on the client does that).
+	closeDefaultTimeoutMs = 1000
 	// closeMaxHeaderBytes caps how far CloseWriter buffers the first write while waiting for the
 	// end of the request headers (CRLFCRLF). Reaching it is treated like the header timeout.
 	closeMaxHeaderBytes = 1 << 16 // 64 KiB
@@ -51,6 +55,7 @@ var (
 //   - not HTTP-looking     -> "nonHTTP" action: pass the bytes through, or close.
 //   - timeout / size cap   -> "onTimeout" action: pass the buffered bytes through, or close.
 type CloseWriter struct {
+	ctx    context.Context
 	writer io.Writer
 	closer io.Closer
 
@@ -94,7 +99,7 @@ func sortHeaderMap(m map[string]string) [][2]string {
 
 // NewCloseWriter wraps writer (the freedom write path) with the "close" rewrite. closer is the
 // underlying connection, torn down when a "close" action fires.
-func NewCloseWriter(writer io.Writer, closer io.Closer, config *Close) *CloseWriter {
+func NewCloseWriter(ctx context.Context, writer io.Writer, closer io.Closer, config *Close) *CloseWriter {
 	timeoutMs := config.TimeoutMs
 	if timeoutMs <= 0 {
 		timeoutMs = closeDefaultTimeoutMs
@@ -115,6 +120,7 @@ func NewCloseWriter(writer io.Writer, closer io.Closer, config *Close) *CloseWri
 		}
 	}
 	return &CloseWriter{
+		ctx:                ctx,
 		writer:             writer,
 		closer:             closer,
 		timeout:            time.Duration(timeoutMs) * time.Millisecond,
@@ -171,8 +177,10 @@ func (c *CloseWriter) Write(p []byte) (int, error) {
 	case len(c.buf) >= closeMaxHeaderBytes:
 		// Looks like HTTP but the header block never ended; treat like the timeout.
 		if c.closeOnTimeout {
+			errors.LogInfo(c.ctx, "freedom close: request headers too long, closing the connection")
 			return 0, c.abortLocked()
 		}
+		errors.LogInfo(c.ctx, "freedom close: request headers too long, sending the request unmodified")
 		return c.flushLocked(c.buf, len(p))
 	default:
 		// Looks like HTTP, headers not complete yet: keep buffering under a deadline.
@@ -227,9 +235,11 @@ func (c *CloseWriter) onTimeout() {
 		return
 	}
 	if c.closeOnTimeout {
+		errors.LogInfo(c.ctx, "freedom close: request headers incomplete after ", c.timeout, ", closing the connection")
 		_ = c.abortLocked()
 		return
 	}
+	errors.LogInfo(c.ctx, "freedom close: request headers incomplete after ", c.timeout, ", sending the request unmodified")
 	c.done = true
 	data := c.buf
 	c.buf = nil
