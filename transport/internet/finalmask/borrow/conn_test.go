@@ -130,9 +130,37 @@ func TestBorrowSecondWriteShorterThanBorrowBytes(t *testing.T) {
 	}()
 	readAll(t, server, 4)
 
-	// Second packet (1 byte) is shorter than borrowBytes (2): must error.
-	if _, err := client.Write([]byte{0x00}); err == nil {
-		t.Fatal("expected error for second packet shorter than borrow bytes")
+	// Second packet (1 byte) is shorter than borrowBytes (2): it is stripped whole,
+	// and the third packet loses the rest of borrowBytes.
+	if n, err := client.Write([]byte{0x00}); n != 1 || err != nil {
+		t.Fatalf("second write: n=%d err=%v", n, err)
+	}
+	go func() {
+		if _, err := client.Write([]byte{0x16, 0x67}); err != nil {
+			t.Error(err)
+		}
+	}()
+	if got := readAll(t, server, 1); !bytes.Equal(got, []byte{0x67}) {
+		t.Fatalf("third write: server got %x", got)
+	}
+}
+
+func TestBorrowShortSecondWriteMismatchErrors(t *testing.T) {
+	bb := []byte{0x00, 0x16}
+	client, server := newPair(t, bb)
+
+	go func() {
+		if _, err := client.Write([]byte{0x34, 0x56}); err != nil {
+			t.Error(err)
+		}
+	}()
+	readAll(t, server, 4)
+
+	if _, err := client.Write([]byte{0x00}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Write([]byte{0x99}); err == nil {
+		t.Fatal("expected error for a packet that does not continue borrow bytes")
 	}
 }
 
