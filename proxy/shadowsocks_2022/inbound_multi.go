@@ -2,8 +2,6 @@ package shadowsocks_2022
 
 import (
 	"context"
-	"crypto/cipher"
-	"encoding/binary"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,16 +32,15 @@ func init() {
 
 type MultiUserInbound struct {
 	sync.Mutex
-	networks        []net.Network
-	method          *CipherMethod
-	masterPSK       []byte
-	usersByHash     *utils.TypedSyncMap[[AESBlockSize]byte, *protocol.MemoryUser]
-	usersByEmail    *utils.TypedSyncMap[string, *protocol.MemoryUser]
-	userCount       atomic.Int64
-	saltFilter      *antireplay.ReplayFilter[[32]byte]
-	udpSessions     *UDPSessionManager
-	udpMasterCipher cipher.Block
-	policyManager   policy.Manager
+	networks      []net.Network
+	method        *CipherMethod
+	masterPSK     []byte
+	usersByHash   *utils.TypedSyncMap[[AESBlockSize]byte, *protocol.MemoryUser]
+	usersByEmail  *utils.TypedSyncMap[string, *protocol.MemoryUser]
+	userCount     atomic.Int64
+	saltFilter    *antireplay.ReplayFilter[[32]byte]
+	udpCodec      *UDPMultiServerCodec
+	policyManager policy.Manager
 }
 
 func NewMultiServer(ctx context.Context, config *MultiUserServerConfig) (*MultiUserInbound, error) {
@@ -68,22 +65,21 @@ func NewMultiServer(ctx context.Context, config *MultiUserServerConfig) (*MultiU
 		return nil, err
 	}
 
-	masterBlock, err := method.NewBlock(masterPSK)
+	udpCodec, err := NewUDPMultiServerCodec(method, masterPSK, 500*time.Second)
 	if err != nil {
 		return nil, err
 	}
 
 	v := core.MustFromContext(ctx)
 	i := &MultiUserInbound{
-		networks:        networks,
-		method:          method,
-		masterPSK:       masterPSK,
-		usersByHash:     utils.NewTypedSyncMap[[AESBlockSize]byte, *protocol.MemoryUser](),
-		usersByEmail:    utils.NewTypedSyncMap[string, *protocol.MemoryUser](),
-		saltFilter:      antireplay.NewMapFilter[[32]byte](60),
-		udpSessions:     NewUDPSessionManager(500 * time.Second),
-		udpMasterCipher: masterBlock,
-		policyManager:   v.GetFeature(policy.ManagerType()).(policy.Manager),
+		networks:      networks,
+		method:        method,
+		masterPSK:     masterPSK,
+		usersByHash:   utils.NewTypedSyncMap[[AESBlockSize]byte, *protocol.MemoryUser](),
+		usersByEmail:  utils.NewTypedSyncMap[string, *protocol.MemoryUser](),
+		saltFilter:    antireplay.NewMapFilter[[32]byte](60),
+		udpCodec:      udpCodec,
+		policyManager: v.GetFeature(policy.ManagerType()).(policy.Manager),
 	}
 
 	for idx, user := range config.Users {
@@ -293,17 +289,24 @@ func (i *MultiUserInbound) processUDP(ctx context.Context, conn stat.Connection,
 		}
 
 		for _, b := range mb {
-			decoded, userPSK, err := i.decodeUDPPacket(b.Bytes())
-			if err != nil {
+			sessionItem, decoded, user, err := i.udpCodec.DecodePacket(b.Bytes(), func(hash [AESBlockSize]byte) (*protocol.MemoryUser, []byte, bool) {
+				u, ok := i.usersByHash.Load(hash)
+				if !ok {
+					return nil, nil, false
+				}
+				return u, u.Account.(*MemoryAccount).Key, true
+			})
+			if err != nil || decoded.HeaderType != HeaderTypeClient {
 				b.Release()
 				continue
 			}
-			sessionItem := decoded.session
+
 			if sessionItem.closed.Load() {
 				b.Release()
 				continue
 			}
 			sessionItem.UpdateAuthenticatedConn(ctx, conn, decoded.PacketID)
+			userPSK := user.Account.(*MemoryAccount).Key
 			if err := sessionItem.EnsureServerState(i.method, userPSK); err != nil {
 				b.Release()
 				continue
@@ -323,49 +326,4 @@ func (i *MultiUserInbound) processUDP(ctx context.Context, conn stat.Connection,
 			sessionItem.writeDestinationPacket(route, b)
 		}
 	}
-}
-
-// decodeUDPPacket commits the authenticated cipher, replay state and user as
-// one receive operation. No dispatcher or packet writer is called under its lock.
-// It consumes packetBytes in place; successful Payload aliases that input.
-func (i *MultiUserInbound) decodeUDPPacket(packetBytes []byte) (DecodedUDPPacket, []byte, error) {
-	if len(packetBytes) < 32+1+8+2 {
-		return DecodedUDPPacket{}, nil, ErrPacketTooShort
-	}
-	var rawHeader [16]byte
-	i.udpMasterCipher.Decrypt(rawHeader[:], packetBytes[:16])
-	sessionID := binary.BigEndian.Uint64(rawHeader[:8])
-	packetID := binary.BigEndian.Uint64(rawHeader[8:])
-	s, stored := i.udpSessions.Load(sessionID)
-	s.receiveMu.Lock()
-	defer s.receiveMu.Unlock()
-	s.userMu.RLock()
-	user, userPSK := s.User, s.UserPSK
-	s.userMu.RUnlock()
-	if user == nil {
-		userHash := DecryptUDPEIH(i.udpMasterCipher, rawHeader[:], packetBytes[16:32])
-		var ok bool
-		user, ok = i.usersByHash.Load(userHash)
-		if !ok {
-			return DecodedUDPPacket{}, nil, ErrBadKey
-		}
-		userPSK = user.Account.(*MemoryAccount).Key
-	}
-	decoded, err := s.decryptAESPayload(i.method, userPSK, sessionID, packetID, rawHeader[:], packetBytes[32:])
-	if err != nil {
-		return DecodedUDPPacket{}, nil, err
-	}
-	s.userMu.Lock()
-	if s.User == nil {
-		s.User, s.UserPSK = user, userPSK
-	}
-	s.userMu.Unlock()
-	if !stored {
-		// No one else can reach s yet, so holding its lock while Store locks
-		// the session stored first cannot deadlock.
-		if decoded.session, stored = i.udpSessions.Store(s, packetID); !stored {
-			return DecodedUDPPacket{}, nil, ErrPacketIdNotUnique
-		}
-	}
-	return decoded, userPSK, nil
 }

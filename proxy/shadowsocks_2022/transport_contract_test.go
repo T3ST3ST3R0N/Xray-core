@@ -11,6 +11,7 @@ import (
 
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/protocol"
 	. "github.com/xtls/xray-core/proxy/shadowsocks_2022"
 )
 
@@ -200,7 +201,7 @@ func TestUDPConsumedInputAndAuthentication(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			server, err := NewUDPServerCodec(method, psk, time.Minute)
+			server, err := NewUDPServerCodec(method, psk, nil, time.Minute)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -213,37 +214,37 @@ func TestUDPConsumedInputAndAuthentication(t *testing.T) {
 			defer packet.Release()
 			pristine := append([]byte(nil), packet.Bytes()...)
 			for _, length := range []int{0, 15, len(pristine) - 1} {
-				decoded, err := server.DecodePacket(append([]byte(nil), pristine[:length]...))
+				_, decoded, err := server.DecodePacket(append([]byte(nil), pristine[:length]...))
 				if err == nil || decoded.Payload != nil {
 					t.Fatal("truncated packet returned plaintext")
 				}
 			}
 			damaged := append([]byte(nil), pristine...)
 			damaged[len(damaged)-1] ^= 1
-			if decoded, err := server.DecodePacket(damaged); err == nil || decoded.Payload != nil {
+			if _, decoded, err := server.DecodePacket(damaged); err == nil || decoded.Payload != nil {
 				t.Fatal("tampered packet returned plaintext")
 			}
 			stale := mutateUDPBody(t, method, psk, pristine, func(body []byte) { binary.BigEndian.PutUint64(body[1:9], uint64(time.Now().Unix()-120)) })
-			if decoded, err := server.DecodePacket(stale); err != ErrBadTimestamp || decoded.Payload != nil {
+			if _, decoded, err := server.DecodePacket(stale); err != ErrBadTimestamp || decoded.Payload != nil {
 				t.Fatalf("timestamp: %v", err)
 			}
 			wrongHeader := mutateUDPBody(t, method, psk, pristine, func(body []byte) { body[0] = 0xff })
-			if decoded, err := server.DecodePacket(wrongHeader); err != ErrBadHeaderType || decoded.Payload != nil {
+			if _, decoded, err := server.DecodePacket(wrongHeader); err != ErrBadHeaderType || decoded.Payload != nil {
 				t.Fatalf("header type: %v", err)
 			}
 			badPadding := mutateUDPBody(t, method, psk, pristine, func(body []byte) { binary.BigEndian.PutUint16(body[9:11], 65535) })
-			if decoded, err := server.DecodePacket(badPadding); err != ErrNoPadding || decoded.Payload != nil {
+			if _, decoded, err := server.DecodePacket(badPadding); err != ErrNoPadding || decoded.Payload != nil {
 				t.Fatalf("padding: %v", err)
 			}
 			malformed := mutateUDPBody(t, method, psk, pristine, func(body []byte) { body[11] = 0xff })
-			if decoded, err := server.DecodePacket(malformed); err == nil || decoded.Payload != nil {
+			if _, decoded, err := server.DecodePacket(malformed); err == nil || decoded.Payload != nil {
 				t.Fatal("malformed address returned plaintext")
 			}
-			first, err := server.DecodePacket(packet.Bytes())
+			_, first, err := server.DecodePacket(packet.Bytes())
 			if err != nil || first.Destination != dest || !bytes.Equal(first.Payload, payload) {
 				t.Fatalf("valid after invalid controls: %v", err)
 			}
-			if _, err := server.DecodePacket(append([]byte(nil), pristine...)); err != ErrPacketIdNotUnique {
+			if _, _, err := server.DecodePacket(append([]byte(nil), pristine...)); err != ErrPacketIdNotUnique {
 				t.Fatalf("replay: %v", err)
 			}
 			next, err := client.EncodePacket(dest, []byte("next"))
@@ -251,7 +252,7 @@ func TestUDPConsumedInputAndAuthentication(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer next.Release()
-			if _, err := server.DecodePacket(next.Bytes()); err != nil {
+			if _, _, err := server.DecodePacket(next.Bytes()); err != nil {
 				t.Fatal(err)
 			}
 			if !bytes.Equal(first.Payload, payload) {
@@ -311,7 +312,7 @@ func TestUDPConsumedInputAndAuthentication(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer fullPacket.Release()
-			full, err = server.DecodePacket(fullPacket.Bytes())
+			_, full, err = server.DecodePacket(fullPacket.Bytes())
 			if err != nil || !bytes.Equal(full.Payload, capacityPayload) {
 				t.Fatalf("capacity client plaintext: %v", err)
 			}
@@ -372,7 +373,7 @@ func TestUDPReaderLoopbackRetainsOwnedPayload(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			server, err := NewUDPServerCodec(method, psk, time.Minute)
+			server, err := NewUDPServerCodec(method, psk, nil, time.Minute)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -405,7 +406,7 @@ func TestUDPReaderLoopbackRetainsOwnedPayload(t *testing.T) {
 						return
 					}
 					b.Resize(0, int32(n))
-					decoded, err := server.DecodePacket(b.Bytes())
+					_, decoded, err := server.DecodePacket(b.Bytes())
 					if err != nil {
 						b.Release()
 						done <- err
@@ -474,7 +475,17 @@ func TestMultiUserUDPBodyOwnership(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			manager := NewUDPSessionManager(time.Minute)
+			codec, err := NewUDPMultiServerCodec(method, master, time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			user := &protocol.MemoryUser{Account: &MemoryAccount{Key: psk}}
+			lookup := func(hash [AESBlockSize]byte) (*protocol.MemoryUser, []byte, bool) {
+				if hash != DeriveUserPSKHash(psk) {
+					return nil, nil, false
+				}
+				return user, psk, true
+			}
 			block, err := method.NewBlock(master)
 			if err != nil {
 				t.Fatal(err)
@@ -496,19 +507,19 @@ func TestMultiUserUDPBodyOwnership(t *testing.T) {
 				}
 				sid := binary.BigEndian.Uint64(header[:8])
 				pid := binary.BigEndian.Uint64(header[8:16])
-				server := manager.GetOrCreate(sid)
+				server := codec.Sessions().GetOrCreate(sid)
 				if !server.CheckPacketID(pid) {
 					t.Fatal("fresh packet rejected")
 				}
-				damaged := append([]byte(nil), pristine[32:]...)
+				damaged := append([]byte(nil), pristine...)
 				damaged[len(damaged)-1] ^= 1
-				if decoded, err := server.DecryptAESPayload(method, psk, sid, pid, header[:], damaged); err == nil || decoded.Payload != nil {
+				if _, decoded, _, err := codec.DecodePacket(damaged, lookup); err == nil || decoded.Payload != nil {
 					t.Fatal("bad user body accepted")
 				}
 				if !server.CheckPacketID(pid) {
 					t.Fatal("bad body consumed packet ID")
 				}
-				decoded, err := server.DecryptAESPayload(method, psk, sid, pid, header[:], packet.Bytes()[32:])
+				_, decoded, _, err := codec.DecodePacket(packet.Bytes(), lookup)
 				if err != nil || decoded.Destination != dest || !bytes.Equal(decoded.Payload, payload) {
 					t.Fatalf("multiuser body: %v", err)
 				}

@@ -3,7 +3,6 @@ package shadowsocks_2022
 import (
 	"bytes"
 	"context"
-	"crypto/cipher"
 	"crypto/rand"
 	"encoding/binary"
 	"io"
@@ -88,6 +87,7 @@ type lifecycleHarness struct {
 	manager  *UDPSessionManager
 	dispatch *lifecycleDispatcher
 	multi    *MultiUserInbound
+	single   *Inbound
 	process  func(context.Context, stat.Connection, routing.Dispatcher) error
 }
 
@@ -105,22 +105,23 @@ func newLifecycleHarness(t *testing.T, methodName string, multi bool) *lifecycle
 	if multi {
 		master := bytes.Repeat([]byte{2}, method.KeySaltLength)
 		keys = [][]byte{master, key}
-		block, err := method.NewBlock(master)
+		codec, err := NewUDPMultiServerCodec(method, master, time.Hour)
 		if err != nil {
 			t.Fatal(err)
 		}
 		users := utils.NewTypedSyncMap[[AESBlockSize]byte, *protocol.MemoryUser]()
 		users.Store(DeriveUserPSKHash(key), user)
-		inbound := &MultiUserInbound{method: method, udpMasterCipher: block, usersByHash: users, udpSessions: NewUDPSessionManager(time.Hour), policyManager: p}
+		inbound := &MultiUserInbound{method: method, usersByHash: users, udpCodec: codec, policyManager: p}
 		h.multi = inbound
-		h.manager = inbound.udpSessions
+		h.manager = codec.sessions
 		h.process = inbound.processUDP
 	} else {
-		codec, err := NewUDPServerCodec(method, key, time.Hour)
+		codec, err := NewUDPServerCodec(method, key, user, time.Hour)
 		if err != nil {
 			t.Fatal(err)
 		}
 		inbound := &Inbound{udpCodec: codec, user: user, policyManager: p}
+		h.single = inbound
 		h.manager = codec.sessions
 		h.process = inbound.processUDP
 	}
@@ -274,13 +275,8 @@ func TestUDPAESDecryptRejectsReplay(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newLifecycleHarness(t, name, false)
 			wire := h.packet(t)
-			method := h.client.codec.method
-			var header [16]byte
-			h.client.codec.blockCipher.Decrypt(header[:], wire[:16])
-			s := h.manager.GetOrCreate(binary.BigEndian.Uint64(header[:8]))
-			id := binary.BigEndian.Uint64(header[8:])
 			for n := 0; n < 2; n++ {
-				_, err := s.DecryptAESPayload(method, h.client.codec.psk, s.SessionID, id, header[:], append([]byte(nil), wire[16:]...))
+				_, _, err := h.single.udpCodec.DecodePacket(append([]byte(nil), wire...))
 				if n == 0 && err != nil {
 					t.Fatal(err)
 				}
@@ -337,15 +333,18 @@ func TestUDPResponseKeepsAuthenticatedGeneration(t *testing.T) {
 
 func TestUDPValidationDoesNotWaitForDispatchLock(t *testing.T) {
 	h := newLifecycleHarness(t, MethodAES128GCM, false)
-	wire := h.packet(t)
-	s := h.manager.GetOrCreate(h.client.clientSessionID)
-	var header [16]byte
-	h.client.codec.blockCipher.Decrypt(header[:], wire[:16])
-	s.Lock()
-	defer s.Unlock()
+	first, wire := h.packet(t), h.packet(t)
+	gate := &lifecycleGateDispatcher{Dispatcher: h.dispatch, entered: make(chan struct{}), release: make(chan struct{})}
+	processed := make(chan struct{})
+	go func() {
+		defer close(processed)
+		_ = h.process(context.Background(), &lifecycleConn{packet: first, replies: make(chan []byte, 16)}, gate)
+	}()
+	<-gate.entered // The session's first route is dispatching.
+	defer func() { close(gate.release); <-processed }()
 	done := make(chan error, 1)
 	go func() {
-		_, err := s.DecryptAESPayload(h.client.codec.method, h.client.codec.psk, s.SessionID, binary.BigEndian.Uint64(header[8:]), header[:], wire[16:])
+		_, _, err := h.single.udpCodec.DecodePacket(wire)
 		done <- err
 	}()
 	select {
@@ -367,57 +366,86 @@ func TestUDPReturnPathUpdateDoesNotAllocate(t *testing.T) {
 	}
 }
 
-type lifecycleBarrierAEAD struct {
-	cipher.AEAD
-	entered chan struct{}
-	release chan struct{}
-}
-
-func (a *lifecycleBarrierAEAD) Open(dst, nonce, ciphertext, additional []byte) ([]byte, error) {
-	a.entered <- struct{}{}
-	<-a.release
-	return a.AEAD.Open(dst, nonce, ciphertext, additional)
-}
-
 func TestUDPMultiUserCipherOwnerPublishedAtomically(t *testing.T) {
 	for _, name := range []string{MethodAES128GCM, MethodAES256GCM} {
 		t.Run(name, func(t *testing.T) {
 			h := newLifecycleHarness(t, name, true)
-			first, second := h.packet(t), h.packet(t)
-			keyB := bytes.Repeat([]byte{3}, h.client.codec.method.KeySaltLength)
+			method := h.client.codec.method
+			keyB := bytes.Repeat([]byte{3}, method.KeySaltLength)
 			userB := &protocol.MemoryUser{Email: "other@example.invalid", Account: &MemoryAccount{Key: keyB}}
 			h.multi.usersByHash.Store(DeriveUserPSKHash(keyB), userB)
-			var header [16]byte
-			h.multi.udpMasterCipher.Decrypt(header[:], second[:16])
-			hash := DeriveUserPSKHash(keyB)
-			for n := range hash {
-				hash[n] ^= header[n]
+			// A client of user B that uses user A's session ID.
+			codecB, err := NewUDPPacketCodec(method, [][]byte{h.multi.udpCodec.masterPSK, keyB})
+			if err != nil {
+				t.Fatal(err)
 			}
-			h.multi.udpMasterCipher.Encrypt(second[16:32], hash[:])
-			s := h.manager.GetOrCreate(h.client.clientSessionID)
-			barrier := &lifecycleBarrierAEAD{AEAD: h.client.clientBodyCipher, entered: make(chan struct{}, 2), release: make(chan struct{})}
-			s.clientBodyCipher = barrier
-			result := make(chan error, 2)
-			go func() { _, _, err := h.multi.decodeUDPPacket(first); result <- err }()
-			<-barrier.entered
-			go func() { _, _, err := h.multi.decodeUDPPacket(second); result <- err }()
-			select {
-			case <-barrier.entered:
-				close(barrier.release)
-				t.Fatal("second receive entered before first user's identity was committed")
-			case <-time.After(20 * time.Millisecond):
+			var sid [8]byte
+			binary.BigEndian.PutUint64(sid[:], h.client.clientSessionID)
+			bodyB, err := method.NewAEAD(DeriveSessionSubKey(keyB, sid[:], method.KeySaltLength))
+			if err != nil {
+				t.Fatal(err)
 			}
-			close(barrier.release)
-			for range 2 {
-				if err := <-result; err != nil {
+			clientB := &ClientUDPSession{codec: codecB, clientSessionID: h.client.clientSessionID, clientBodyCipher: bodyB}
+			clientB.nextPacketID.Store(100) // Only the user, not the replay window, may refuse B.
+			packetOf := func(c *ClientUDPSession) []byte {
+				p, err := c.EncodePacket(net.UDPDestination(net.LocalHostIP, 53), []byte("dns"))
+				if err != nil {
 					t.Fatal(err)
 				}
+				defer p.Release()
+				return append([]byte(nil), p.Bytes()...)
 			}
-			s.userMu.RLock()
+			// Hold both first packets after their session lookup, so both reach Commit.
+			var looked sync.WaitGroup
+			looked.Add(2)
+			lookup := func(hash [AESBlockSize]byte) (*protocol.MemoryUser, []byte, bool) {
+				looked.Done()
+				looked.Wait()
+				u, ok := h.multi.usersByHash.Load(hash)
+				if !ok {
+					return nil, nil, false
+				}
+				return u, u.Account.(*MemoryAccount).Key, true
+			}
+			accepted := make(chan *protocol.MemoryUser, 2)
+			for _, p := range [][]byte{packetOf(h.client), packetOf(clientB)} {
+				go func() {
+					_, _, user, err := h.multi.udpCodec.DecodePacket(p, lookup)
+					if err != nil {
+						user = nil
+					}
+					accepted <- user
+				}()
+			}
+			var owner *protocol.MemoryUser
+			for range 2 {
+				if u := <-accepted; u != nil {
+					if owner != nil {
+						t.Fatal("two users joined one session")
+					}
+					owner = u
+				}
+			}
+			if owner == nil {
+				t.Fatal("both first packets were refused")
+			}
+			s := h.manager.Get(h.client.clientSessionID)
+			s.Lock()
 			user, key := s.User, s.UserPSK
-			s.userMu.RUnlock()
-			if user == userB || !bytes.Equal(key, h.client.codec.psk) {
+			s.Unlock()
+			if user != owner || !bytes.Equal(key, owner.Account.(*MemoryAccount).Key) {
 				t.Fatal("cipher owner and accounting user differ")
+			}
+			// Only the owner's packets decrypt with the session's cipher.
+			ownerClient, otherClient := h.client, clientB
+			if owner == userB {
+				ownerClient, otherClient = clientB, h.client
+			}
+			if _, _, _, err := h.multi.udpCodec.DecodePacket(packetOf(otherClient), lookup); err == nil {
+				t.Fatal("the other user's packet was accepted")
+			}
+			if _, _, _, err := h.multi.udpCodec.DecodePacket(packetOf(ownerClient), lookup); err != nil {
+				t.Fatalf("the owner's packet was refused: %v", err)
 			}
 		})
 	}
@@ -521,24 +549,21 @@ func TestUDPUnauthenticatedPacketsStoreNoSession(t *testing.T) {
 
 func TestUDPStoreKeepsFirstSession(t *testing.T) {
 	m := NewUDPSessionManager(time.Hour)
-	// Each session stands for a first packet that called Load before any Store.
-	newSession := func(key byte) *ServerUDPSession {
-		return &ServerUDPSession{SessionID: 7, manager: m, UserPSK: []byte{key}}
+	userA, userB := &protocol.MemoryUser{Email: "a@example.invalid"}, &protocol.MemoryUser{Email: "b@example.invalid"}
+	if m.Get(7) != nil {
+		t.Fatal("Get stored a session")
 	}
-	if _, ok := m.Load(7); ok {
-		t.Fatal("Load stored a session")
-	}
-	first := newSession(1)
-	if got, ok := m.Store(first, 1); got != first || !ok {
+	first := m.GetOrCreate(7)
+	if !first.Commit(1, nil, userA, []byte{1}) {
 		t.Fatal("first session was not stored")
 	}
-	if got, ok := m.Store(newSession(1), 2); got != first || !ok {
+	if got := m.GetOrCreate(7); got != first || !got.Commit(2, nil, userA, []byte{1}) {
 		t.Fatal("a new packet of the stored session was refused")
 	}
-	if _, ok := m.Store(newSession(1), 2); ok {
+	if m.GetOrCreate(7).Commit(2, nil, userA, []byte{1}) {
 		t.Fatal("a replayed packet was accepted")
 	}
-	if _, ok := m.Store(newSession(2), 3); ok {
+	if m.GetOrCreate(7).Commit(3, nil, userB, []byte{2}) {
 		t.Fatal("a packet decrypted with another key joined the session")
 	}
 }

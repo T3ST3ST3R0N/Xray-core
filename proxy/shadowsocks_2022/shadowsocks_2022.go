@@ -127,23 +127,22 @@ func (s *ServerUDPSession) EnsureLink(
 		return link, nil
 	}
 
-	// The client can move to another source address, so the context of the
-	// connection that created the session must not end it (see setConn).
+	// UDP Session might travel across multiple connections
+	// don't bind its lifetime to a parent context
 	sessCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	s.userMu.RLock()
-	user := s.User
-	s.userMu.RUnlock()
-	if inbound := session.InboundFromContext(sessCtx); inbound != nil && user != nil {
-		// Sessions from one source address share its Inbound.
-		sessInbound := *inbound
-		sessInbound.User = user
-		sessCtx = session.ContextWithInbound(sessCtx, &sessInbound)
+	inbound := session.InboundFromContext(sessCtx)
+	if inbound != nil {
+		newInbound := *inbound
+		if s.User != nil {
+			newInbound.User = s.User
+		}
+		sessCtx = session.ContextWithInbound(sessCtx, &newInbound)
 	}
 	var email string
 	var level uint32
-	if user != nil {
-		email = user.Email
-		level = user.Level
+	if s.User != nil {
+		email = s.User.Email
+		level = s.User.Level
 	}
 	sessCtx = log.ContextWithAccessMessage(sessCtx, &log.AccessMessage{
 		From:   conn.RemoteAddr(),
@@ -171,9 +170,9 @@ func (s *ServerUDPSession) EnsureLink(
 		cancel()
 		return nil, errors.New("udp session closed")
 	}
-	if user != nil {
+	if s.User != nil {
 		// Removing the user ends the session the way its idle timeout does.
-		stop := context.AfterFunc(user.Context(), func() {
+		stop := context.AfterFunc(s.User.Context(), func() {
 			timer.SetTimeout(0)
 		})
 		context.AfterFunc(sessCtx, func() {

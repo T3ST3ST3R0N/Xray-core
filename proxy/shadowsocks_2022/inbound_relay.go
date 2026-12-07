@@ -247,14 +247,14 @@ func (i *RelayInbound) processUDP(ctx context.Context, conn stat.Connection, dis
 				b.Release()
 				continue
 			}
-			sessionItem.userMu.Lock()
+			sessionItem.Lock()
 			if sessionItem.User == nil {
 				sessionItem.User = &protocol.MemoryUser{
 					Email: targetDest.email,
 					Level: targetDest.level,
 				}
 			}
-			sessionItem.userMu.Unlock()
+			sessionItem.Unlock()
 			sessionItem.UpdateConn(ctx, conn)
 			link := sessionItem.link.Load()
 			if link == nil {
