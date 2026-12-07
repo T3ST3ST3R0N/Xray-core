@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"encoding/base64"
 	"io"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -181,6 +182,10 @@ type delayDialConn struct {
 	ctx            context.Context
 	dest           net.Destination
 	streamSettings *internet.MemoryStreamConfig
+
+	dialMu    sync.Mutex // concurrent first writes dial once
+	mu        sync.Mutex // guards deadlines against the conn's arrival
+	deadlines []func()   // deadlines set before the dial, in call order
 }
 
 // LocalAddr returns nil until the deferred WebSocket dial has completed.
@@ -210,6 +215,14 @@ func (d *delayDialConn) Write(b []byte) (int, error) {
 	}
 	conn := d.conn.Load()
 	if conn == nil {
+		d.dialMu.Lock()
+		defer d.dialMu.Unlock()
+		if d.closed.Load() {
+			return 0, io.ErrClosedPipe
+		}
+		conn = d.conn.Load()
+	}
+	if conn == nil {
 		ed := b
 		if len(ed) > int(d.streamSettings.ProtocolSettings.(*Config).Ed) {
 			ed = nil
@@ -219,7 +232,13 @@ func (d *delayDialConn) Write(b []byte) (int, error) {
 			d.Close()
 			return 0, errors.New("failed to dial WebSocket").Base(err)
 		}
+		d.mu.Lock()
 		d.conn.Store(c)
+		for _, set := range d.deadlines {
+			set()
+		}
+		d.deadlines = nil
+		d.mu.Unlock()
 		// someone close the conn after dial success
 		if d.closed.Load() {
 			d.Close()
@@ -286,17 +305,17 @@ func (d *delayDialConn) SetWriteDeadline(t time.Time) error {
 	return conn.(net.Conn).SetWriteDeadline(t)
 }
 
+// setDelayedDeadline keeps a deadline set before the dial, to set on the conn once it
+// is dialed. Every one is kept in order, so a later zero deadline still clears an
+// earlier one.
 func (d *delayDialConn) setDelayedDeadline(t time.Time, f func(time.Time) error) {
-	ctx, cancel := context.WithTimeout(d.ctx, time.Until(t))
-	go func() {
-		defer cancel()
-		select {
-		case <-d.dialed:
-			f(t)
-		case <-ctx.Done():
-			return
-		}
-	}()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.conn.Load() != nil {
+		f(t) // the dial has just finished
+		return
+	}
+	d.deadlines = append(d.deadlines, func() { f(t) })
 }
 
 func (d *delayDialConn) Close() error {
