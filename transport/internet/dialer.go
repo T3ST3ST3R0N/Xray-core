@@ -251,6 +251,9 @@ func DialSystem(ctx context.Context, dest net.Destination, sockopt *SocketConfig
 	// Preserve the target (domain kept) for sockopt.Fallback, before the IP
 	// resolution below overwrites dest.Address; the fallback outbound resolves it.
 	fallbackDest := dest
+	if cause := raceFailure(ctx); cause != nil {
+		return dialSystemFallback(ctx, fallbackDest, sockopt, nil, cause)
+	}
 
 	if sockopt.DomainStrategy.HasStrategy() && dest.Address.Family().IsDomain() {
 		finalStrategy := sockopt.DomainStrategy
@@ -318,6 +321,8 @@ func DialThroughOutbound(ctx context.Context, dest net.Destination, tag string) 
 // reusing the dialer_proxy redirect machinery. cause (what triggered the
 // fallback) is chained into any error. Shared by the sockopt.Fallback paths.
 func dialThroughFallbackTag(ctx context.Context, dest net.Destination, tag string, cause error) (net.Conn, error) {
+	// The fallback outbound's own dials must not inherit a Happy Eyeballs race's marks.
+	ctx = context.WithValue(ctx, raceFallbackKey{}, nil)
 	if obm == nil {
 		return nil, errors.New("there is no outbound manager for sockopt.fallback").Base(cause)
 	}
@@ -335,7 +340,7 @@ func dialThroughFallbackTag(ctx context.Context, dest net.Destination, tag strin
 // returning the error. With no fallback configured, or on a successful dial, it
 // returns (conn, err) unchanged.
 func dialSystemFallback(ctx context.Context, dest net.Destination, sockopt *SocketConfig, conn net.Conn, err error) (net.Conn, error) {
-	if err == nil || sockopt == nil || sockopt.Fallback == nil || sockopt.Fallback.FailedDialFallbackDialerProxy == "" {
+	if err == nil || !hasFailedDialFallback(sockopt) || inRaceAttempt(ctx) {
 		return conn, err
 	}
 	return dialThroughFallbackTag(ctx, dest, sockopt.Fallback.FailedDialFallbackDialerProxy, err)

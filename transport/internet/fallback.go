@@ -10,6 +10,38 @@ import (
 
 const defaultFallbackBuffer = 16384 // 16 KiB
 
+// raceFallbackKey marks the dials of a Happy Eyeballs TLS race (DialTCPWithHandshake).
+// Its attempts skip the failed-dial fallback, which would otherwise fire for each failed
+// IP and race the direct attempts; once every attempt has failed, one more dial carries
+// the race's error and goes straight to the failed-dial fallback.
+type raceFallbackKey struct{}
+
+type raceFallback struct{ cause error }
+
+func withRaceAttempt(ctx context.Context) context.Context {
+	return context.WithValue(ctx, raceFallbackKey{}, raceFallback{})
+}
+
+func withRaceFailure(ctx context.Context, cause error) context.Context {
+	return context.WithValue(ctx, raceFallbackKey{}, raceFallback{cause: cause})
+}
+
+// raceFailure returns the error of a failed race that a dial must fall back for, if any.
+func raceFailure(ctx context.Context) error {
+	rf, _ := ctx.Value(raceFallbackKey{}).(raceFallback)
+	return rf.cause
+}
+
+// inRaceAttempt reports whether ctx belongs to one attempt of a Happy Eyeballs TLS race.
+func inRaceAttempt(ctx context.Context) bool {
+	rf, ok := ctx.Value(raceFallbackKey{}).(raceFallback)
+	return ok && rf.cause == nil
+}
+
+func hasFailedDialFallback(sockopt *SocketConfig) bool {
+	return sockopt != nil && sockopt.Fallback != nil && sockopt.Fallback.FailedDialFallbackDialerProxy != ""
+}
+
 // applyResponseFallback wraps a successfully dialed TCP conn with the no-response
 // fallback: if the target sends no byte before the connection ends (FIN/RST/
 // error) or waitMs elapses, the buffered request is replayed to dest through the

@@ -235,9 +235,17 @@ func DialTCPWithHandshake(ctx context.Context, dest net.Destination, streamSetti
 	}
 
 	if ips, port := handshakeRaceIPs(ctx, dest, streamSettings.SocketSettings); ips != nil {
-		return raceDial(ctx, ips, streamSettings.SocketSettings, dest.Address.String(), func(ctx context.Context, ip net.IP) (net.Conn, error) {
+		// The failed-dial fallback is off for the attempts and applies once, to the whole race.
+		conn, err := raceDial(withRaceAttempt(ctx), ips, streamSettings.SocketSettings, dest.Address.String(), func(ctx context.Context, ip net.IP) (net.Conn, error) {
 			return handshakeTryDial(ctx, net.TCPDestination(net.IPAddress(ip), port), dialTCP, handshake)
 		})
+		if err == nil || ctx.Err() != nil || !hasFailedDialFallback(streamSettings.SocketSettings) {
+			return conn, err
+		}
+		if conn, err = dialTCP(withRaceFailure(ctx, err), dest); err != nil {
+			return nil, errors.New("failed to dial to dest").Base(err)
+		}
+		return handshake(ctx, conn)
 	}
 
 	conn, err := dialTCP(ctx, dest)

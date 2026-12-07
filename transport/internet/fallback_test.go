@@ -2,7 +2,10 @@ package internet
 
 import (
 	"bytes"
+	"context"
+	stderrors "errors"
 	"io"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -274,5 +277,26 @@ func TestFallbackCloseDuringTheDialClosesTheFallback(t *testing.T) {
 	}
 	if !fb.isClosed() {
 		t.Fatal("the fallback conn dialed during Close was left open")
+	}
+}
+
+// A failed attempt of a Happy Eyeballs TLS race does not take the failed-dial fallback.
+func TestRaceAttemptsSkipFailedDialFallback(t *testing.T) {
+	sockopt := &SocketConfig{Fallback: &FallbackConfig{FailedDialFallbackDialerProxy: "fb"}}
+	cause := stderrors.New("dial failed")
+	if conn, err := dialSystemFallback(withRaceAttempt(context.Background()), fallbackTestDest, sockopt, nil, cause); conn != nil || err != cause {
+		t.Fatalf("race attempt fell back: conn=%v err=%v", conn, err)
+	}
+}
+
+// Once the race has failed, the dial that carries its error goes straight to the
+// failed-dial fallback without dialing anything itself. This test has no outbound
+// manager, so reaching the fallback surfaces as that error.
+func TestRaceFailureGoesStraightToTheFallback(t *testing.T) {
+	sockopt := &SocketConfig{Fallback: &FallbackConfig{FailedDialFallbackDialerProxy: "fb"}}
+	cause := stderrors.New("every attempt failed")
+	_, err := DialSystem(withRaceFailure(context.Background(), cause), net.TCPDestination(net.DomainAddress("example.invalid"), 443), sockopt)
+	if err == nil || !strings.Contains(err.Error(), "sockopt.fallback") || !strings.Contains(err.Error(), cause.Error()) {
+		t.Fatalf("expected the failed-dial fallback for the race error, got %v", err)
 	}
 }
