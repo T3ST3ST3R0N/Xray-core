@@ -1,12 +1,12 @@
 package shadowsocks_2022
 
 import (
-	"bytes"
 	"crypto/cipher"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/utils"
@@ -83,11 +83,6 @@ type ServerUDPSession struct {
 	UserPSK    []byte
 	LastActive atomic.Int64 // Unix timestamp in seconds
 
-	// receiveMu protects cipher initialization and authenticated replay acceptance.
-	// It is never held during routing or packet writes.
-	receiveMu        sync.Mutex
-	replayMu         sync.Mutex
-	userMu           sync.RWMutex
 	clientBodyCipher cipher.AEAD
 
 	ServerSessionID   uint64
@@ -106,21 +101,32 @@ type ServerUDPSession struct {
 }
 
 func (s *ServerUDPSession) CheckPacketID(packetID uint64) bool {
-	s.replayMu.Lock()
-	defer s.replayMu.Unlock()
-	if s.Window == nil {
-		s.Window = new(SlidingWindow)
-	}
+	s.Lock()
+	defer s.Unlock()
 	return s.Window.Check(packetID)
 }
 
-func (s *ServerUDPSession) AcceptPacketID(packetID uint64) bool {
-	s.replayMu.Lock()
-	defer s.replayMu.Unlock()
-	if s.Window == nil {
-		s.Window = new(SlidingWindow)
+func (s *ServerUDPSession) Commit(packetID uint64, bodyAead cipher.AEAD, user *protocol.MemoryUser, userPSK []byte) bool {
+	s.Lock()
+	defer s.Unlock()
+	if s.closed.Load() {
+		return false
 	}
-	return s.Window.CheckAndAdd(packetID)
+	if s.User != nil && user != nil && s.User != user {
+		return false
+	}
+	if !s.Window.CheckAndAdd(packetID) {
+		return false
+	}
+	if s.clientBodyCipher == nil && bodyAead != nil {
+		s.clientBodyCipher = bodyAead
+	}
+	if s.User == nil && user != nil {
+		s.User = user
+		s.UserPSK = userPSK
+	}
+	s.LastActive.Store(time.Now().Unix())
+	return true
 }
 
 type UDPSessionManager struct {
@@ -145,6 +151,13 @@ func NewUDPSessionManager(timeout time.Duration) *UDPSessionManager {
 	}
 }
 
+func (m *UDPSessionManager) Get(sessionID uint64) *ServerUDPSession {
+	if s, ok := m.sessions.Load(sessionID); ok {
+		return s
+	}
+	return nil
+}
+
 func (m *UDPSessionManager) GetOrCreate(sessionID uint64) *ServerUDPSession {
 	now := time.Now().Unix()
 	if s, ok := m.sessions.Load(sessionID); ok {
@@ -152,7 +165,16 @@ func (m *UDPSessionManager) GetOrCreate(sessionID uint64) *ServerUDPSession {
 		return s
 	}
 
-	s := m.newSession(sessionID)
+	s := &ServerUDPSession{
+		SessionID: sessionID,
+		Window:    new(SlidingWindow),
+		manager:   m,
+	}
+	if old, ok := m.ended.Load(sessionID); ok {
+		old.Lock()
+		*s.Window = *old.Window
+		old.Unlock()
+	}
 	s.LastActive.Store(now)
 
 	actual, loaded := m.sessions.LoadOrStore(sessionID, s)
@@ -168,54 +190,6 @@ func (m *UDPSessionManager) GetOrCreate(sessionID uint64) *ServerUDPSession {
 	}
 
 	return s
-}
-
-// Load returns the session stored for sessionID, or a new one that Store
-// publishes once a packet for it authenticates, so packets that fail
-// authentication cannot fill the map.
-func (m *UDPSessionManager) Load(sessionID uint64) (*ServerUDPSession, bool) {
-	if s, ok := m.sessions.Load(sessionID); ok {
-		s.LastActive.Store(time.Now().Unix())
-		return s, true
-	}
-	return m.newSession(sessionID), false
-}
-
-func (m *UDPSessionManager) newSession(sessionID uint64) *ServerUDPSession {
-	s := &ServerUDPSession{SessionID: sessionID, manager: m}
-	if old, ok := m.ended.Load(sessionID); ok {
-		old.replayMu.Lock()
-		if old.Window != nil {
-			window := *old.Window
-			s.Window = &window
-		}
-		old.replayMu.Unlock()
-	}
-	return s
-}
-
-// Store publishes a new session from Load after packetID authenticated on it.
-// If another packet stored a session for the same ID first, that session is
-// returned, and the packet counts only if it is new to it and was decrypted
-// with the same key.
-func (m *UDPSessionManager) Store(s *ServerUDPSession, packetID uint64) (*ServerUDPSession, bool) {
-	now := time.Now().Unix()
-	s.LastActive.Store(now)
-	actual, loaded := m.sessions.LoadOrStore(s.SessionID, s)
-	if !loaded {
-		last := m.lastClean.Load()
-		if now-last > 30 && m.lastClean.CompareAndSwap(last, now) {
-			go m.cleanup(now)
-		}
-		return s, true
-	}
-	actual.LastActive.Store(now)
-	actual.receiveMu.Lock()
-	defer actual.receiveMu.Unlock()
-	actual.userMu.RLock()
-	sameKey := bytes.Equal(actual.UserPSK, s.UserPSK)
-	actual.userMu.RUnlock()
-	return actual, sameKey && actual.AcceptPacketID(packetID)
 }
 
 func (m *UDPSessionManager) cleanup(now int64) {
@@ -245,4 +219,12 @@ func (m *UDPSessionManager) Delete(session *ServerUDPSession) {
 		time.Now().Unix()-session.LastActive.Load() <= replayableSeconds {
 		m.ended.Store(session.SessionID, session)
 	}
+}
+
+func (m *UDPSessionManager) EncodeServerPacket(method *CipherMethod, psk []byte, clientSessionID uint64, dest net.Destination, payload []byte) ([]byte, error) {
+	sessionItem := m.GetOrCreate(clientSessionID)
+	if err := sessionItem.EnsureServerState(method, psk); err != nil {
+		return nil, err
+	}
+	return sessionItem.EncodeServerPacket(method, clientSessionID, dest, payload)
 }

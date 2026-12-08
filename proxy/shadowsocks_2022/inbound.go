@@ -53,21 +53,23 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Inbound, error) {
 		return nil, err
 	}
 
-	udpCodec, err := NewUDPServerCodec(method, psk, 500*time.Second)
+	user := &protocol.MemoryUser{
+		Email: config.Email,
+		Level: uint32(config.Level),
+	}
+
+	udpCodec, err := NewUDPServerCodec(method, psk, user, 500*time.Second)
 	if err != nil {
 		return nil, err
 	}
 
 	v := core.MustFromContext(ctx)
 	return &Inbound{
-		networks:   networks,
-		method:     method,
-		psk:        psk,
-		saltFilter: antireplay.NewMapFilter[[32]byte](60),
-		user: &protocol.MemoryUser{
-			Email: config.Email,
-			Level: uint32(config.Level),
-		},
+		networks:      networks,
+		method:        method,
+		psk:           psk,
+		saltFilter:    antireplay.NewMapFilter[[32]byte](60),
+		user:          user,
 		udpCodec:      udpCodec,
 		policyManager: v.GetFeature(policy.ManagerType()).(policy.Manager),
 	}, nil
@@ -159,22 +161,16 @@ func (i *Inbound) processUDP(ctx context.Context, conn stat.Connection, dispatch
 		}
 
 		for _, b := range mb {
-			decoded, err := i.udpCodec.DecodePacket(b.Bytes())
+			sessionItem, decoded, err := i.udpCodec.DecodePacket(b.Bytes())
 			if err != nil || decoded.HeaderType != HeaderTypeClient {
 				b.Release()
 				continue
 			}
 
-			sessionItem := decoded.session
 			if sessionItem.closed.Load() {
 				b.Release()
 				continue
 			}
-			sessionItem.userMu.Lock()
-			if sessionItem.User == nil {
-				sessionItem.User = i.user
-			}
-			sessionItem.userMu.Unlock()
 			sessionItem.UpdateAuthenticatedConn(ctx, conn, decoded.PacketID)
 			if err := sessionItem.EnsureServerState(i.udpCodec.method, i.udpCodec.psk); err != nil {
 				b.Release()

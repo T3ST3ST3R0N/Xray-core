@@ -73,9 +73,9 @@ func (s *ServerUDPSession) retireDestinationRoute(route *udpDestinationRoute) {
 }
 
 func (s *ServerUDPSession) ensureDestinationRoute(ctx context.Context, conn stat.Connection, dest net.Destination, dispatcher routing.Dispatcher, policyManager policy.Manager, encode func(net.Destination, []byte) ([]byte, error)) (*udpDestinationRoute, error) {
-	s.userMu.RLock()
+	s.Lock()
 	user := s.User
-	s.userMu.RUnlock()
+	s.Unlock()
 	key := dest.String()
 	s.destinationRoutes.Lock()
 	if s.closed.Load() {
