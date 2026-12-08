@@ -86,6 +86,8 @@ func (s *ServerUDPSession) WriteToClient(b []byte) error {
 }
 
 func (s *ServerUDPSession) end() {
+	// Close to Commit before the window is handed on, so no packet lands in it afterwards.
+	s.closed.Store(true)
 	if s.manager != nil {
 		s.manager.Delete(s)
 	}

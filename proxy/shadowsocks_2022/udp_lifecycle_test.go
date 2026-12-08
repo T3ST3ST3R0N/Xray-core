@@ -224,6 +224,16 @@ func TestUDPSessionEndsWithReturnPath(t *testing.T) {
 	})
 }
 
+func TestUDPEndedSessionCommitsNoPacket(t *testing.T) {
+	m := NewUDPSessionManager(time.Hour)
+	s := m.GetOrCreate(1)
+	s.end()
+	// A packet committed here would be missing from the window a new session copies.
+	if s.Commit(1, nil, nil, nil) {
+		t.Fatal("ended session accepted a packet")
+	}
+}
+
 func TestUDPSessionsKeepOwnInboundUser(t *testing.T) {
 	inbound := &session.Inbound{Tag: "in"}
 	ctx := session.ContextWithInbound(context.Background(), inbound)

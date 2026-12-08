@@ -109,6 +109,9 @@ func (s *ServerUDPSession) CheckPacketID(packetID uint64) bool {
 func (s *ServerUDPSession) Commit(packetID uint64, bodyAead cipher.AEAD, user *protocol.MemoryUser, userPSK []byte) bool {
 	s.Lock()
 	defer s.Unlock()
+	if s.closed.Load() {
+		return false
+	}
 	if s.User != nil && user != nil && s.User != user {
 		return false
 	}
