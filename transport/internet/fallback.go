@@ -84,6 +84,7 @@ type fallbackConn struct {
 	maxBuf    int
 	armed     bool // still buffering; fallback still possible
 	committed bool // a byte arrived, or we fell over, or we gave up — no (further) fallback
+	cut       bool // watchWait closed the primary; bytes a Read gets from it after that are dropped
 	swapped   bool // switched to the fallback conn
 	falling   bool // fallOver is dialing the fallback and replaying buf; Read and Write wait
 	closed    bool // Close was called; a fallback conn dialed after it is closed too
@@ -142,6 +143,7 @@ func (c *fallbackConn) watchWait() {
 		// first is never cut off.
 		c.mu.Lock()
 		if !c.committed && !c.swapped && !c.falling {
+			c.cut = true
 			c.inner.Close() // unblock the blocked Read; it will fall over
 		}
 		c.mu.Unlock()
@@ -157,7 +159,9 @@ func (c *fallbackConn) Write(p []byte) (int, error) {
 	if c.armed && !c.committed {
 		if len(c.buf)+len(p) > c.maxBuf {
 			c.armed = false // request too large to replay; disarm fallback
+			c.committed = true
 			c.buf = nil
+			c.stopWait() // nothing left for the waitMs timer to fall over to
 		} else {
 			c.buf = append(c.buf, p...)
 		}
@@ -194,13 +198,22 @@ func (c *fallbackConn) Read(p []byte) (int, error) {
 	n, err := inner.Read(p)
 	if n > 0 {
 		c.mu.Lock()
-		if !c.committed {
+		for c.falling {
+			c.cond.Wait()
+		}
+		// The primary was given up while this Read was in it, so these bytes are not the
+		// answer: the fallback, if one is reached, replays the request and answers instead.
+		stale := c.inner != inner || c.cut && !c.committed
+		if !stale && !c.committed {
 			c.committed = true
 			c.armed = false
 			c.buf = nil
 			c.cond.Broadcast()
 		}
 		c.mu.Unlock()
+		if stale && c.fallOver() {
+			return c.current().Read(p)
+		}
 		c.stopWait()
 		return n, err
 	}

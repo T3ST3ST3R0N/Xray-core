@@ -300,3 +300,84 @@ func TestRaceFailureGoesStraightToTheFallback(t *testing.T) {
 		t.Fatalf("expected the failed-dial fallback for the race error, got %v", err)
 	}
 }
+
+// gatedConn's Read returns what is sent on data; Close does not unblock it, the way a
+// response already on its way still arrives after a close.
+type gatedConn struct {
+	*recConn
+	data chan []byte
+}
+
+func (c gatedConn) Read(b []byte) (int, error) { return copy(b, <-c.data), nil }
+
+// A request too large to replay disarms the fallback for good: the waitMs timer must not
+// close the primary afterwards.
+func TestFallbackOverflowStopsTheWaitTimer(t *testing.T) {
+	primary := gatedConn{&recConn{}, make(chan []byte, 1)}
+	conn := newFallbackConn(primary, fallbackTestDest, "fb", 4, 50*time.Millisecond, false,
+		func(string, net.Destination) (net.Conn, error) {
+			t.Error("fell back after the request overflowed")
+			return nil, io.EOF
+		})
+	if _, err := conn.Write([]byte("too long")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	primary.data <- []byte("ok")
+	b := make([]byte, 8)
+	if n, err := conn.Read(b); err != nil || string(b[:n]) != "ok" {
+		t.Fatalf("Read = %q, %v", b[:n], err)
+	}
+	if primary.isClosed() {
+		t.Fatal("waitMs closed a primary that could no longer fall over")
+	}
+}
+
+// Bytes a Read gets from the primary once a failed write has started the fallback are
+// dropped: the stream carries the fallback's answer alone.
+func TestFallbackReadDuringTheFallbackDropsPrimaryBytes(t *testing.T) {
+	primary := gatedConn{&recConn{writeErr: syscall.ECONNRESET}, make(chan []byte, 1)}
+	fb := &recConn{readData: []byte("FALLBACK")}
+	dialing, release := make(chan struct{}), make(chan struct{})
+	conn := newFallbackConn(primary, fallbackTestDest, "fb", defaultFallbackBuffer, 0, false,
+		func(string, net.Destination) (net.Conn, error) {
+			close(dialing)
+			<-release
+			return fb, nil
+		})
+	readDone := make(chan string, 1)
+	go func() {
+		b := make([]byte, 16)
+		n, _ := conn.Read(b)
+		readDone <- string(b[:n])
+	}()
+	time.Sleep(20 * time.Millisecond) // the Read waits in the primary
+	go conn.Write([]byte("req"))
+	<-dialing
+	primary.data <- []byte("PRIMARY")
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	if got := <-readDone; got != "FALLBACK" {
+		t.Fatalf("Read = %q, want the fallback's answer", got)
+	}
+}
+
+// Bytes that reach a Read after waitMs has cut the primary are dropped, and the
+// connection falls over.
+func TestFallbackBytesAfterTheWaitCutFallOver(t *testing.T) {
+	primary := gatedConn{&recConn{}, make(chan []byte, 1)}
+	fb := &recConn{readData: []byte("FALLBACK")}
+	conn := newFallbackConn(primary, fallbackTestDest, "fb", defaultFallbackBuffer, 50*time.Millisecond, false,
+		func(string, net.Destination) (net.Conn, error) { return fb, nil })
+	readDone := make(chan string, 1)
+	go func() {
+		b := make([]byte, 16)
+		n, _ := conn.Read(b)
+		readDone <- string(b[:n])
+	}()
+	time.Sleep(150 * time.Millisecond)
+	primary.data <- []byte("PRIMARY")
+	if got := <-readDone; got != "FALLBACK" {
+		t.Fatalf("Read = %q, want the fallback's answer", got)
+	}
+}
