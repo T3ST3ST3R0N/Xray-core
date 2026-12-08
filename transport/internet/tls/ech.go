@@ -60,12 +60,12 @@ func ApplyECH(c *Config, config *tls.Config) error {
 		if strings.Contains(c.EchConfigList, "://") {
 			// parse ECH DNS server in format of "example.com+https://1.1.1.1/dns-query"
 			parts := strings.SplitN(c.EchConfigList, "+", 2)
-			if len(parts) == 2 {
+			if len(parts) == 2 && !strings.HasPrefix(parts[1], "one://") { // not a bare https+one:// or h2c+one://
 				nameToQuery = parts[0]
 				DNSServer = parts[1]
 			} else {
 				// normal format
-				DNSServer = parts[0]
+				DNSServer = c.EchConfigList
 			}
 			if nameToQuery == "" {
 				return errors.New("Using DNS for ECH Config needs serverName or use Server format example.com+https://1.1.1.1/dns-query")
