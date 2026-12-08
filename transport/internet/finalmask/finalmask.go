@@ -80,7 +80,8 @@ func (fm *FinalMask) SetFamilyMasks(tcp4, tcp6 []TCPMask, udp4, udp6 []UDPMask) 
 }
 
 // addrIsIPv6 reports whether addr's IP is IPv6 (IPv4 and IPv4-mapped count as IPv4).
-func addrIsIPv6(addr net.Addr) bool {
+// When addr carries no IP, as behind a dialerProxy (0.0.0.0), dest's IP decides.
+func addrIsIPv6(addr net.Addr, dest net.Destination) bool {
 	var ip net.IP
 	switch a := addr.(type) {
 	case *net.TCPAddr:
@@ -99,6 +100,9 @@ func addrIsIPv6(addr net.Addr) bool {
 		}
 		ip = net.ParseIP(host)
 	}
+	if (ip == nil || ip.IsUnspecified()) && dest.Address.Family().IsIP() {
+		ip = dest.Address.IP()
+	}
 	return ip != nil && ip.To4() == nil
 }
 
@@ -112,7 +116,7 @@ func (fm *FinalMask) DialTCP(ctx context.Context, dest net.Destination) (net.Con
 			return nil, err
 		}
 		masks := fm.tcp4Masks
-		if conn != nil && addrIsIPv6(conn.RemoteAddr()) {
+		if conn != nil && addrIsIPv6(conn.RemoteAddr(), dest) {
 			masks = fm.tcp6Masks
 		}
 		return fm.wrapClientTCP(ctx, dest, conn, masks)
@@ -170,6 +174,9 @@ func (fm *FinalMask) wrapClientTCP(ctx context.Context, dest net.Destination, co
 }
 
 func (fm *FinalMask) Listen(ctx context.Context, addr net.Addr) (net.Listener, error) {
+	if len(fm.tcp4Masks) > 0 || len(fm.tcp6Masks) > 0 {
+		return nil, errors.New("finalmask tcp4/tcp6 apply to dialing only; use tcp on an inbound")
+	}
 	if len(fm.tcpMasks) == 0 {
 		return fm.listen(ctx, addr)
 	}
@@ -219,7 +226,7 @@ func (fm *FinalMask) DialUDP(ctx context.Context, dest net.Destination) (net.Con
 			return nil, err
 		}
 		masks := fm.udp4Masks
-		if addrIsIPv6(addr) {
+		if addrIsIPv6(addr, dest) {
 			masks = fm.udp6Masks
 		}
 		return fm.wrapClientUDP(ctx, dest, conn, addr, masks)
@@ -305,6 +312,9 @@ func (fm *FinalMask) wrapClientUDP(ctx context.Context, dest net.Destination, co
 }
 
 func (fm *FinalMask) ListenPacket(ctx context.Context, addr net.Addr) (net.PacketConn, error) {
+	if len(fm.udp4Masks) > 0 || len(fm.udp6Masks) > 0 {
+		return nil, errors.New("finalmask udp4/udp6 apply to dialing only; use udp on an inbound")
+	}
 	if len(fm.udpMasks) == 0 {
 		return fm.listenPacket(ctx, addr)
 	}
