@@ -126,7 +126,7 @@ func applyInboundSocketOptions(network string, fd uintptr, config *SocketConfig)
 			}
 		}
 
-		if config.TcpKeepAliveInterval > 0 || config.TcpKeepAliveIdle > 0 || config.TcpKeepAliveCount > 0 {
+		if config.TcpKeepAliveInterval > 0 || config.TcpKeepAliveIdle > 0 || config.TcpKeepAliveCount > 0 && config.TcpKeepAliveIdle >= 0 && config.TcpKeepAliveInterval >= 0 {
 			if config.TcpKeepAliveInterval > 0 {
 				if err := syscall.SetsockoptInt(int(fd), syscall.IPPROTO_TCP, syscall.TCP_KEEPINTVL, int(config.TcpKeepAliveInterval)); err != nil {
 					return errors.New("failed to set TCP_KEEPINTVL", err)

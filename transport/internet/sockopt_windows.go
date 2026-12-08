@@ -162,7 +162,7 @@ func applyInboundSocketOptions(network string, fd uintptr, config *SocketConfig)
 		if err := setTFO(syscall.Handle(fd), config.ParseTFOValue()); err != nil {
 			return err
 		}
-		if config.TcpKeepAliveIdle > 0 || config.TcpKeepAliveInterval > 0 || config.TcpKeepAliveCount > 0 {
+		if config.TcpKeepAliveIdle > 0 || config.TcpKeepAliveInterval > 0 || config.TcpKeepAliveCount > 0 && config.TcpKeepAliveIdle >= 0 && config.TcpKeepAliveInterval >= 0 {
 			// TCP_KEEPIDLE/TCP_KEEPINTVL/TCP_KEEPCNT are per-socket options since
 			// Windows 10, version 1709. On older builds we still enable SO_KEEPALIVE
 			// (unchanged behaviour), but the probe count stays the OS default.
