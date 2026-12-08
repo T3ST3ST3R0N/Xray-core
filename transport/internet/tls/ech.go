@@ -239,10 +239,8 @@ func dnsQuery(server string, domain string, sockopt *internet.SocketConfig) ([]b
 			}
 		}
 		if oneConn {
-			// Fresh transport per query (no reuse); torn down after the request.
-			tr := newTransport()
-			defer tr.CloseIdleConnections()
-			client = &http.Client{Timeout: 30 * time.Second, Transport: tr}
+			// Fresh transport per query (no reuse); the request's single-use conn closes with it.
+			client = &http.Client{Timeout: 30 * time.Second, Transport: newTransport()}
 		} else {
 			serverKey := ECHCacheKey(server, "", sockopt)
 			if client, _ = clientForECHDOH.Load(serverKey); client == nil {
@@ -264,6 +262,7 @@ func dnsQuery(server string, domain string, sockopt *internet.SocketConfig) ([]b
 		req.Header.Set("Content-Type", "application/dns-message")
 		if oneConn {
 			req.Header.Set("User-Agent", "") // omit the default Go User-Agent
+			req.Close = true                 // a single-use conn, closed however the stream ends
 		} else {
 			utils.TryDefaultHeadersWith(req.Header, "fetch")
 			req.Header.Set("X-Padding", utils.H2Base62Pad(crypto.RandBetween(100, 1000)))

@@ -251,13 +251,8 @@ func (s *DoHNameServer) dohHTTPSContext(ctx context.Context, b []byte) ([]byte, 
 		// "+one" modes: a fresh TCP+TLS connection per query (no reuse), no padding, and no
 		// browser-masquerade headers. An empty User-Agent makes net/http omit its default one.
 		req.Header.Set("User-Agent", "")
-		transport := &http2.Transport{
-			IdleConnTimeout: net.ConnIdleTimeout,
-			ReadIdleTimeout: net.ChromeH2KeepAlivePeriod,
-			DialTLSContext:  s.dialContext,
-		}
-		defer transport.CloseIdleConnections()
-		hc = &http.Client{Transport: transport}
+		// A single-use conn, which http2 closes however the stream ends, a timeout included.
+		req.Close = true
 	} else {
 		utils.TryDefaultHeadersWith(req.Header, "fetch")
 		req.Header.Set("X-Padding", utils.H2Base62Pad(crypto.RandBetween(100, 1000)))
