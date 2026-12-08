@@ -92,3 +92,11 @@ func TestCloseConfigConnectionHeaderReplacesClose(t *testing.T) {
 	}
 }
 
+// The obs-fold continuation of a dropped header goes with it, instead of folding into the one before.
+func TestCloseDropsTheFoldOfARemovedHeader(t *testing.T) {
+	got := rewriteOnce(t, &Close{RemoveHeaders: []string{"X-Foo"}}, "GET / HTTP/1.1\r\nHost: a\r\nX-Foo: a\r\n b\r\nAccept: c\r\n d\r\n\r\n")
+	want := "GET / HTTP/1.1\r\nHost: a\r\nAccept: c\r\n d\r\nConnection: close\r\n\r\n"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

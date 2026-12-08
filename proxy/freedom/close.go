@@ -375,7 +375,16 @@ func (c *CloseWriter) rewriteFirstRequest(raw []byte) (out []byte, shouldClose b
 	}
 	out = make([]byte, 0, len(raw)+extra)
 	out = append(out, lines[0]...)
+	dropped := false // the last header line was dropped, so its obs-fold continuation lines go too
 	for _, line := range lines[1:] {
+		if len(line) > 0 && (line[0] == ' ' || line[0] == '\t') {
+			if !dropped {
+				out = append(out, closeCRLF...)
+				out = append(out, line...)
+			}
+			continue
+		}
+		dropped = true
 		lower := bytes.ToLower(line)
 
 		if doHost && bytes.HasPrefix(lower, []byte("host:")) {
@@ -414,6 +423,7 @@ func (c *CloseWriter) rewriteFirstRequest(raw []byte) (out []byte, shouldClose b
 			}
 		}
 
+		dropped = false
 		out = append(out, closeCRLF...)
 		out = append(out, line...)
 	}
