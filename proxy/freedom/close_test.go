@@ -73,3 +73,22 @@ func TestCloseWaitsForHeadersSplitAcrossWrites(t *testing.T) {
 		t.Fatalf("request was not rewritten: %q", got)
 	}
 }
+
+// A Connection header that the config writes takes the place of the added Connection: close.
+func TestCloseConfigConnectionHeaderReplacesClose(t *testing.T) {
+	const request = "GET / HTTP/1.1\r\nHost: origin.example\r\nConnection: keep-alive\r\n\r\n"
+	for _, config := range []*Close{
+		{SetHeaders: map[string]string{"Connection": "keep-alive"}},
+		{OverrideHeaders: map[string]string{"connection": "keep-alive"}},
+		{AppendHeaders: map[string]string{"Connection": "keep-alive"}},
+	} {
+		got := rewriteOnce(t, config, request)
+		if strings.Count(strings.ToLower(got), "\r\nconnection:") != 1 {
+			t.Fatalf("want one Connection header, got %q", got)
+		}
+	}
+	if got := rewriteOnce(t, &Close{}, request); !strings.Contains(got, "\r\nConnection: close\r\n") {
+		t.Fatalf("Connection: close missing, got %q", got)
+	}
+}
+

@@ -417,9 +417,11 @@ func (c *CloseWriter) rewriteFirstRequest(raw []byte) (out []byte, shouldClose b
 		out = append(out, closeCRLF...)
 		out = append(out, line...)
 	}
+	wroteConnection := false // a Connection header from the config takes the place of ours
 	// setHeaders: override/add (matching originals were dropped above).
 	for _, h := range c.setHeaders {
 		out = appendHeaderLine(out, h)
+		wroteConnection = wroteConnection || strings.EqualFold(h[0], "connection")
 	}
 	// overrideHeaders: override only when the header was present (dropped above); never add.
 	for _, h := range c.overrideHeaders {
@@ -427,6 +429,7 @@ func (c *CloseWriter) rewriteFirstRequest(raw []byte) (out []byte, shouldClose b
 			continue
 		}
 		out = appendHeaderLine(out, h)
+		wroteConnection = wroteConnection || strings.EqualFold(h[0], "connection")
 	}
 	// addHeaders: add only when the original request lacked that name.
 	for _, h := range c.addHeaders {
@@ -434,12 +437,14 @@ func (c *CloseWriter) rewriteFirstRequest(raw []byte) (out []byte, shouldClose b
 			continue
 		}
 		out = appendHeaderLine(out, h)
+		wroteConnection = wroteConnection || strings.EqualFold(h[0], "connection")
 	}
 	// headers: always append.
 	for _, h := range c.appendHeaders {
 		out = appendHeaderLine(out, h)
+		wroteConnection = wroteConnection || strings.EqualFold(h[0], "connection")
 	}
-	if addClose {
+	if addClose && !wroteConnection {
 		out = append(out, closeCRLF...)
 		out = append(out, []byte("Connection: close")...)
 	}
