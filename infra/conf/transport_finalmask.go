@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	googleuuid "github.com/google/uuid"
@@ -22,9 +23,11 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/finalmask/borrow"
 	"github.com/xtls/xray-core/transport/internet/finalmask/filter"
 	"github.com/xtls/xray-core/transport/internet/finalmask/fragment"
 	"github.com/xtls/xray-core/transport/internet/finalmask/header/custom"
+	"github.com/xtls/xray-core/transport/internet/finalmask/merge"
 	"github.com/xtls/xray-core/transport/internet/finalmask/mkcp/aes128gcm"
 	"github.com/xtls/xray-core/transport/internet/finalmask/mkcp/header"
 	"github.com/xtls/xray-core/transport/internet/finalmask/mkcp/original"
@@ -84,6 +87,8 @@ var (
 		"header-custom":  func() interface{} { return new(HeaderCustomTCP) },
 		"proxy-protocol": func() interface{} { return new(ProxyProtocol) },
 		"fragment":       func() interface{} { return new(FragmentMask) },
+		"borrow":         func() interface{} { return new(BorrowMask) },
+		"merge":          func() interface{} { return new(MergeMask) },
 		"sudoku":         func() interface{} { return new(Sudoku) },
 		"xmc":            func() interface{} { return new(XMC) },
 	}, "type", "settings")
@@ -119,6 +124,14 @@ func (c *ProxyProtocol) Build() (proto.Message, error) {
 
 func addProxyProtocolMask(config *internet.StreamConfig, version uint32) {
 	mask := serial.ToTypedMessage(&proxyprotocol.Config{Version: version})
+	if len(config.Tcp4Masks) > 0 || len(config.Tcp6Masks) > 0 {
+		for _, masks := range []*[]*serial.TypedMessage{&config.Tcp4Masks, &config.Tcp6Masks} {
+			if !slices.ContainsFunc(*masks, func(m *serial.TypedMessage) bool { return m.Type == mask.Type }) {
+				*masks = append(*masks, mask)
+			}
+		}
+		return
+	}
 	for _, existing := range config.Tcpmasks {
 		if existing.Type == mask.Type {
 			return
@@ -349,6 +362,37 @@ func (c *FragmentMask) Build() (proto.Message, error) {
 	config.MaxSplitMax = int64(c.MaxSplit.To)
 
 	return config, nil
+}
+
+type BorrowMask struct {
+	BorrowBytesHex string `json:"borrowBytesHex"`
+}
+
+func (c *BorrowMask) Build() (proto.Message, error) {
+	bb, err := hex.DecodeString(c.BorrowBytesHex)
+	if err != nil {
+		return nil, errors.New("invalid borrowBytesHex").Base(err)
+	}
+	if len(bb) == 0 {
+		return nil, errors.New("borrowBytesHex can't be empty")
+	}
+	return &borrow.Config{
+		BorrowBytes: bb,
+	}, nil
+}
+
+type MergeMask struct {
+	Times    int32 `json:"times"`
+	DelayMs  int32 `json:"delayMs"`
+	MaxBytes int32 `json:"maxBytes"`
+}
+
+func (c *MergeMask) Build() (proto.Message, error) {
+	return &merge.Config{
+		Times:    c.Times,
+		DelayMs:  c.DelayMs,
+		MaxBytes: c.MaxBytes,
+	}, nil
 }
 
 type NoiseItem struct {
@@ -1487,6 +1531,10 @@ func (config *QuicParamsConfig) Build() (proto.Message, error) {
 
 type FinalMask struct {
 	Tcp        []Mask            `json:"tcp"`
+	Tcp4       []Mask            `json:"tcp4"`
+	Tcp6       []Mask            `json:"tcp6"`
 	Udp        []Mask            `json:"udp"`
+	Udp4       []Mask            `json:"udp4"`
+	Udp6       []Mask            `json:"udp6"`
 	QuicParams *QuicParamsConfig `json:"quicParams"`
 }

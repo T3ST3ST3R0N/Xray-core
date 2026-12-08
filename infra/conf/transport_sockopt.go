@@ -9,6 +9,15 @@ import (
 	"github.com/xtls/xray-core/transport/internet"
 )
 
+type SockoptFallback struct {
+	FailedDialFallbackDialerProxy string `json:"failedDialFallbackDialerProxy"`
+	NoResponseFallbackDialerProxy string `json:"noResponseFallbackDialerProxy"`
+	NoIPFallbackDialerProxy       string `json:"noIPFallbackDialerProxy"`
+	MaxBufferSize                 int32  `json:"maxBufferSize"`
+	WaitMs                        int32  `json:"waitMs"`
+	PassPrimaryConnAddress        bool   `json:"passPrimaryConnAddress"`
+}
+
 type CustomSockoptConfig struct {
 	System  string `json:"system"`
 	Network string `json:"network"`
@@ -19,18 +28,22 @@ type CustomSockoptConfig struct {
 }
 
 type HappyEyeballsConfig struct {
-	PrioritizeIPv6   bool   `json:"prioritizeIPv6"`
-	TryDelayMs       uint64 `json:"tryDelayMs"`
-	Interleave       uint32 `json:"interleave"`
-	MaxConcurrentTry uint32 `json:"maxConcurrentTry"`
+	PrioritizeIPv6           bool   `json:"prioritizeIPv6"`
+	TryDelayMs               uint64 `json:"tryDelayMs"`
+	Interleave               uint32 `json:"interleave"`
+	MaxConcurrentTry         uint32 `json:"maxConcurrentTry"`
+	SuccessDefinition        string `json:"successDefinition"`
+	AssuranceFirstInterleave bool   `json:"assuranceFirstInterleave"`
 }
 
 func (h *HappyEyeballsConfig) UnmarshalJSON(data []byte) error {
 	innerHappyEyeballsConfig := struct {
-		PrioritizeIPv6   bool   `json:"prioritizeIPv6"`
-		TryDelayMs       uint64 `json:"tryDelayMs"`
-		Interleave       uint32 `json:"interleave"`
-		MaxConcurrentTry uint32 `json:"maxConcurrentTry"`
+		PrioritizeIPv6           bool   `json:"prioritizeIPv6"`
+		TryDelayMs               uint64 `json:"tryDelayMs"`
+		Interleave               uint32 `json:"interleave"`
+		MaxConcurrentTry         uint32 `json:"maxConcurrentTry"`
+		SuccessDefinition        string `json:"successDefinition"`
+		AssuranceFirstInterleave bool   `json:"assuranceFirstInterleave"`
 	}{PrioritizeIPv6: false, Interleave: 1, TryDelayMs: 0, MaxConcurrentTry: 4}
 	if err := json.Unmarshal(data, &innerHappyEyeballsConfig); err != nil {
 		return err
@@ -39,6 +52,8 @@ func (h *HappyEyeballsConfig) UnmarshalJSON(data []byte) error {
 	h.TryDelayMs = innerHappyEyeballsConfig.TryDelayMs
 	h.Interleave = innerHappyEyeballsConfig.Interleave
 	h.MaxConcurrentTry = innerHappyEyeballsConfig.MaxConcurrentTry
+	h.SuccessDefinition = innerHappyEyeballsConfig.SuccessDefinition
+	h.AssuranceFirstInterleave = innerHappyEyeballsConfig.AssuranceFirstInterleave
 	return nil
 }
 
@@ -49,8 +64,11 @@ type SocketConfig struct {
 	AcceptProxyProtocol   bool                   `json:"acceptProxyProtocol"`
 	DomainStrategy        string                 `json:"domainStrategy"`
 	DialerProxy           string                 `json:"dialerProxy"`
+	Fallback              *SockoptFallback       `json:"fallback"`
 	TCPKeepAliveInterval  int32                  `json:"tcpKeepAliveInterval"`
 	TCPKeepAliveIdle      int32                  `json:"tcpKeepAliveIdle"`
+	TCPKeepAliveCount     int32                  `json:"tcpKeepAliveCount"`
+	TCPHandshakeTimeout   int32                  `json:"tcpHandshakeTimeout"`
 	TCPCongestion         string                 `json:"tcpCongestion"`
 	TCPWindowClamp        int32                  `json:"tcpWindowClamp"`
 	TCPMaxSeg             int32                  `json:"tcpMaxSeg"`
@@ -63,6 +81,7 @@ type SocketConfig struct {
 	AddressPortStrategy   string                 `json:"addressPortStrategy"`
 	HappyEyeballsSettings *HappyEyeballsConfig   `json:"happyEyeballs"`
 	TrustedXForwardedFor  []string               `json:"trustedXForwardedFor"`
+	DialMode              string                 `json:"dialMode"`
 }
 
 // Build implements Buildable.
@@ -160,6 +179,42 @@ func (c *SocketConfig) Build() (*internet.SocketConfig, error) {
 		happyEyeballs.Interleave = c.HappyEyeballsSettings.Interleave
 		happyEyeballs.TryDelayMs = c.HappyEyeballsSettings.TryDelayMs
 		happyEyeballs.MaxConcurrentTry = c.HappyEyeballsSettings.MaxConcurrentTry
+		happyEyeballs.AssuranceFirstInterleave = c.HappyEyeballsSettings.AssuranceFirstInterleave
+		switch strings.ToLower(c.HappyEyeballsSettings.SuccessDefinition) {
+		case "tcpconnected", "":
+			happyEyeballs.SuccessDefinition = internet.HappyEyeballsConfig_TcpConnected
+		case "tlshandshakecomplete":
+			happyEyeballs.SuccessDefinition = internet.HappyEyeballsConfig_TlsHandshakeComplete
+		default:
+			return nil, errors.New("unsupported happy eyeballs success definition: ", c.HappyEyeballsSettings.SuccessDefinition)
+		}
+	}
+
+	if c.DialMode != "" {
+		if err := internet.ValidateDialMode(c.DialMode); err != nil {
+			return nil, err
+		}
+	}
+
+	var fallback *internet.FallbackConfig
+	if c.Fallback != nil {
+		if c.Fallback.FailedDialFallbackDialerProxy == "" && c.Fallback.NoResponseFallbackDialerProxy == "" && c.Fallback.NoIPFallbackDialerProxy == "" {
+			return nil, errors.New(`"sockopt.fallback" needs at least one of "failedDialFallbackDialerProxy", "noResponseFallbackDialerProxy", "noIPFallbackDialerProxy"`)
+		}
+		if c.Fallback.MaxBufferSize < 0 {
+			return nil, errors.New(`"sockopt.fallback.maxBufferSize" can't be negative`)
+		}
+		if c.Fallback.WaitMs < 0 {
+			return nil, errors.New(`"sockopt.fallback.waitMs" can't be negative`)
+		}
+		fallback = &internet.FallbackConfig{
+			FailedDialFallbackDialerProxy: c.Fallback.FailedDialFallbackDialerProxy,
+			NoResponseFallbackDialerProxy: c.Fallback.NoResponseFallbackDialerProxy,
+			NoIpFallbackDialerProxy:       c.Fallback.NoIPFallbackDialerProxy,
+			MaxBufferSize:                 c.Fallback.MaxBufferSize,
+			WaitMs:                        c.Fallback.WaitMs,
+			PassPrimaryConnAddress:        c.Fallback.PassPrimaryConnAddress,
+		}
 	}
 
 	return &internet.SocketConfig{
@@ -169,8 +224,11 @@ func (c *SocketConfig) Build() (*internet.SocketConfig, error) {
 		DomainStrategy:       dStrategy,
 		AcceptProxyProtocol:  c.AcceptProxyProtocol,
 		DialerProxy:          c.DialerProxy,
+		Fallback:             fallback,
 		TcpKeepAliveInterval: c.TCPKeepAliveInterval,
 		TcpKeepAliveIdle:     c.TCPKeepAliveIdle,
+		TcpKeepAliveCount:    c.TCPKeepAliveCount,
+		TcpHandshakeTimeout:  c.TCPHandshakeTimeout,
 		TcpCongestion:        c.TCPCongestion,
 		TcpWindowClamp:       c.TCPWindowClamp,
 		TcpMaxSeg:            c.TCPMaxSeg,
@@ -183,5 +241,6 @@ func (c *SocketConfig) Build() (*internet.SocketConfig, error) {
 		AddressPortStrategy:  addressPortStrategy,
 		HappyEyeballs:        happyEyeballs,
 		TrustedXForwardedFor: c.TrustedXForwardedFor,
+		DialMode:             c.DialMode,
 	}, nil
 }

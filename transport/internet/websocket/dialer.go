@@ -2,9 +2,12 @@ package websocket
 
 import (
 	"context"
+	gotls "crypto/tls"
 	_ "embed"
 	"encoding/base64"
 	"io"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -24,7 +27,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 	if streamSettings.ProtocolSettings.(*Config).Ed > 0 {
 		ctx, cancel := context.WithCancel(ctx)
 		conn = &delayDialConn{
-			dialed:         make(chan bool, 1),
+			dialed:         make(chan bool),
 			cancel:         cancel,
 			ctx:            ctx,
 			dest:           dest,
@@ -48,21 +51,11 @@ func dialWebSocket(ctx context.Context, dest net.Destination, streamSettings *in
 
 	dialer := &websocket.Dialer{
 		NetDial: func(network, addr string) (net.Conn, error) {
-			var conn net.Conn
-			var err error
-			if streamSettings.FinalMask != nil {
-				conn, err = streamSettings.FinalMask.DialTCP(ctx, dest)
-			} else {
-				conn, err = internet.DialSystem(ctx, dest, streamSettings.SocketSettings)
-			}
-			if err != nil {
-				return nil, errors.New("failed to dial to dest").Base(err)
-			}
-			return conn, err
+			return internet.DialTCPWithHandshake(ctx, dest, streamSettings, nil)
 		},
 		ReadBufferSize:   4 * 1024,
 		WriteBufferSize:  4 * 1024,
-		HandshakeTimeout: time.Second * 8,
+		HandshakeTimeout: time.Second * 16,
 	}
 
 	protocol := "ws"
@@ -72,33 +65,57 @@ func dialWebSocket(ctx context.Context, dest net.Destination, streamSettings *in
 		protocol = "wss"
 		tlsConfig := tConfig.GetTLSConfig(tls.WithDestination(dest), tls.WithNextProto("http/1.1"))
 		dialer.TLSClientConfig = tlsConfig
-		if fingerprint := tls.GetFingerprint(tConfig.Fingerprint); fingerprint != nil {
-			dialer.NetDialTLSContext = func(_ context.Context, _, addr string) (net.Conn, error) {
-				// Like the NetDial in the dialer
-				var pconn net.Conn
-				var err error
-				if streamSettings.FinalMask != nil {
-					pconn, err = streamSettings.FinalMask.DialTCP(ctx, dest)
-				} else {
-					pconn, err = internet.DialSystem(ctx, dest, streamSettings.SocketSettings)
-				}
-				if err != nil {
-					return nil, errors.New("failed to dial to dest").Base(err)
-				}
-
-				// TLS and apply the handshake
-				cn := tls.UClient(pconn, tlsConfig, fingerprint).(*tls.UConn)
-				if err := cn.WebsocketHandshakeContext(ctx); err != nil {
-					errors.LogErrorInner(ctx, err, "failed to dial to "+addr)
+		fingerprint := tls.GetFingerprint(tConfig.Fingerprint)
+		sockopt := streamSettings.SocketSettings
+		raceHandshake := sockopt != nil && sockopt.HappyEyeballs != nil && sockopt.HappyEyeballs.SuccessDefinition == internet.HappyEyeballsConfig_TlsHandshakeComplete
+		handshake := func(ctx context.Context, pconn net.Conn) (net.Conn, error) {
+			if fingerprint == nil {
+				// The same handshake as the websocket package does by itself
+				cn := gotls.Client(pconn, tlsConfig)
+				if err := cn.HandshakeContext(ctx); err != nil {
+					cn.Close()
 					return nil, err
 				}
 				if !tlsConfig.InsecureSkipVerify {
 					if err := cn.VerifyHostname(tlsConfig.ServerName); err != nil {
-						errors.LogErrorInner(ctx, err, "failed to dial to "+addr)
+						cn.Close()
 						return nil, err
 					}
 				}
 				return cn, nil
+			}
+
+			// TLS and apply the handshake
+			cn := tls.UClient(pconn, tlsConfig, fingerprint).(*tls.UConn)
+			hctx, hcancel := tls.HandshakeTimeoutContext(ctx, tConfig.HandshakeTimeout())
+			defer hcancel()
+			if err := cn.WebsocketHandshakeContext(hctx); err != nil {
+				cn.Close()
+				return nil, err
+			}
+			if !tlsConfig.InsecureSkipVerify {
+				if err := cn.VerifyHostname(tlsConfig.ServerName); err != nil {
+					cn.Close()
+					return nil, err
+				}
+			}
+			return cn, nil
+		}
+		// Without uTLS the websocket package does the handshake by itself, unless
+		// Happy Eyeballs has to race it.
+		if fingerprint != nil || raceHandshake {
+			dialer.NetDialTLSContext = func(dialCtx context.Context, _, addr string) (net.Conn, error) {
+				handshakeCtx := ctx
+				if fingerprint == nil {
+					// The websocket package bounds its own handshake by HandshakeTimeout
+					handshakeCtx = dialCtx
+				}
+				conn, err := internet.DialTCPWithHandshake(handshakeCtx, dest, streamSettings, handshake)
+				if err != nil {
+					errors.LogErrorInner(ctx, err, "failed to dial to "+addr)
+					return nil, err
+				}
+				return conn, nil
 			}
 		}
 	}
@@ -158,75 +175,155 @@ func dialWebSocket(ctx context.Context, dest net.Destination, streamSettings *in
 }
 
 type delayDialConn struct {
-	net.Conn
-	closed         bool
+	conn           atomic.Value // net.Conn
+	closed         atomic.Bool
 	dialed         chan bool
 	cancel         context.CancelFunc
 	ctx            context.Context
 	dest           net.Destination
 	streamSettings *internet.MemoryStreamConfig
+
+	dialMu    sync.Mutex // concurrent first writes dial once
+	mu        sync.Mutex // guards deadlines against the conn's arrival
+	deadlines []func()   // deadlines set before the dial, in call order
 }
 
 // LocalAddr returns nil until the deferred WebSocket dial has completed.
 // Without this method, Go promotes LocalAddr from the embedded net.Conn; the
 // embedded interface is nil before the first Write, so the promoted call panics.
 func (d *delayDialConn) LocalAddr() net.Addr {
-	if d.Conn == nil {
+	conn := d.conn.Load()
+	if conn == nil {
 		return nil
 	}
-	return d.Conn.LocalAddr()
+	return conn.(net.Conn).LocalAddr()
 }
 
 // RemoteAddr returns nil until the deferred WebSocket dial has completed.
 // See LocalAddr for why an explicit method is required here.
 func (d *delayDialConn) RemoteAddr() net.Addr {
-	if d.Conn == nil {
+	conn := d.conn.Load()
+	if conn == nil {
 		return nil
 	}
-	return d.Conn.RemoteAddr()
+	return conn.(net.Conn).RemoteAddr()
 }
 
 func (d *delayDialConn) Write(b []byte) (int, error) {
-	if d.closed {
+	if d.closed.Load() {
 		return 0, io.ErrClosedPipe
 	}
-	if d.Conn == nil {
+	conn := d.conn.Load()
+	if conn == nil {
+		d.dialMu.Lock()
+		defer d.dialMu.Unlock()
+		if d.closed.Load() {
+			return 0, io.ErrClosedPipe
+		}
+		conn = d.conn.Load()
+	}
+	if conn == nil {
 		ed := b
 		if len(ed) > int(d.streamSettings.ProtocolSettings.(*Config).Ed) {
 			ed = nil
 		}
-		var err error
-		if d.Conn, err = dialWebSocket(d.ctx, d.dest, d.streamSettings, ed); err != nil {
+		c, err := dialWebSocket(d.ctx, d.dest, d.streamSettings, ed)
+		if err != nil {
 			d.Close()
 			return 0, errors.New("failed to dial WebSocket").Base(err)
 		}
-		d.dialed <- true
+		d.mu.Lock()
+		d.conn.Store(c)
+		for _, set := range d.deadlines {
+			set()
+		}
+		d.deadlines = nil
+		d.mu.Unlock()
+		// someone close the conn after dial success
+		if d.closed.Load() {
+			d.Close()
+			return 0, io.ErrClosedPipe
+		}
+		conn = c
+		close(d.dialed)
 		if ed != nil {
 			return len(ed), nil
 		}
 	}
-	return d.Conn.Write(b)
+	return conn.(net.Conn).Write(b)
 }
 
 func (d *delayDialConn) Read(b []byte) (int, error) {
-	if d.closed {
+	if d.closed.Load() {
 		return 0, io.ErrClosedPipe
 	}
-	if d.Conn == nil {
+	conn := d.conn.Load()
+	if conn == nil {
 		select {
 		case <-d.ctx.Done():
 			return 0, io.ErrUnexpectedEOF
 		case <-d.dialed:
 		}
+		conn = d.conn.Load()
 	}
-	return d.Conn.Read(b)
+	return conn.(net.Conn).Read(b)
+}
+
+func (d *delayDialConn) SetDeadline(t time.Time) error {
+	if d.closed.Load() {
+		return io.ErrClosedPipe
+	}
+	conn := d.conn.Load()
+	if conn == nil {
+		d.setDelayedDeadline(t, d.SetDeadline)
+		return nil
+	}
+	return conn.(net.Conn).SetDeadline(t)
+}
+
+func (d *delayDialConn) SetReadDeadline(t time.Time) error {
+	if d.closed.Load() {
+		return io.ErrClosedPipe
+	}
+	conn := d.conn.Load()
+	if conn == nil {
+		d.setDelayedDeadline(t, d.SetReadDeadline)
+		return nil
+	}
+	return conn.(net.Conn).SetReadDeadline(t)
+}
+
+func (d *delayDialConn) SetWriteDeadline(t time.Time) error {
+	if d.closed.Load() {
+		return io.ErrClosedPipe
+	}
+	conn := d.conn.Load()
+	if conn == nil {
+		d.setDelayedDeadline(t, d.SetWriteDeadline)
+		return nil
+	}
+	return conn.(net.Conn).SetWriteDeadline(t)
+}
+
+// setDelayedDeadline keeps a deadline set before the dial, to set on the conn once it
+// is dialed. Every one is kept in order, so a later zero deadline still clears an
+// earlier one.
+func (d *delayDialConn) setDelayedDeadline(t time.Time, f func(time.Time) error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.conn.Load() != nil {
+		f(t) // the dial has just finished
+		return
+	}
+	d.deadlines = append(d.deadlines, func() { f(t) })
 }
 
 func (d *delayDialConn) Close() error {
-	d.closed = true
+	d.closed.Store(true)
 	d.cancel()
-	if d.Conn == nil {
+	conn := d.conn.Load()
+	if conn == nil {
 		return nil
 	}
-	return d.Conn.Close()
+	return conn.(net.Conn).Close()
 }

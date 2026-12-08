@@ -29,6 +29,7 @@ type FreedomConfig struct {
 	IPsBlocked     *StringList              `json:"ipsBlocked"`
 	Firewall       []*FreedomFirewallConfig `json:"firewall"`
 	FinalRules     []*FreedomFirewallConfig `json:"finalRules"`
+	Close          *FreedomClose            `json:"close"`
 }
 
 type Fragment struct {
@@ -227,7 +228,109 @@ func (c *FreedomConfig) Build() (proto.Message, error) {
 		config.Firewall = append(config.Firewall, rule)
 	}
 
+	if c.Close != nil {
+		closeConfig, err := c.Close.Build()
+		if err != nil {
+			return nil, err
+		}
+		config.Close = closeConfig
+	}
+
 	return config, nil
+}
+
+type FreedomClose struct {
+	TimeoutMs          int32             `json:"timeoutMs"`
+	OnTimeout          string            `json:"onTimeout"`
+	NonHTTP            string            `json:"nonHTTP"`
+	NoHost             string            `json:"noHost"`
+	RewriteHost        string            `json:"rewriteHost"`
+	OriginalHostHeader string            `json:"originalHostHeader"`
+	AppendHeaders      map[string]string `json:"appendHeaders"`
+	SetHeaders         map[string]string `json:"setHeaders"`
+	OverrideHeaders    map[string]string `json:"overrideHeaders"`
+	AddHeaders         map[string]string `json:"addHeaders"`
+	RemoveHeaders      []string          `json:"removeHeaders"`
+	RemoveHeaderSpace  bool              `json:"removeHeaderSpace"`
+}
+
+func (c *FreedomClose) Build() (*freedom.Close, error) {
+	closeOnTimeout, err := parseFreedomCloseAction(c.OnTimeout, "onTimeout")
+	if err != nil {
+		return nil, err
+	}
+	closeOnNonHTTP, err := parseFreedomCloseAction(c.NonHTTP, "nonHTTP")
+	if err != nil {
+		return nil, err
+	}
+	closeOnNoHost, err := parseFreedomCloseAction(c.NoHost, "noHost")
+	if err != nil {
+		return nil, err
+	}
+	if strings.ContainsAny(c.RewriteHost, "\r\n") {
+		return nil, errors.New(`"rewriteHost" must not contain CR or LF`)
+	}
+	if c.OriginalHostHeader != "" && strings.ContainsAny(c.OriginalHostHeader, "\r\n: \t") {
+		return nil, errors.New(`"originalHostHeader" must be a header name (no CR, LF, colon, space or tab)`)
+	}
+	for _, h := range []struct {
+		field string
+		m     map[string]string
+	}{
+		{"appendHeaders", c.AppendHeaders},
+		{"setHeaders", c.SetHeaders},
+		{"overrideHeaders", c.OverrideHeaders},
+		{"addHeaders", c.AddHeaders},
+	} {
+		if err := validateCloseHeaderMap(h.field, h.m); err != nil {
+			return nil, err
+		}
+	}
+	for _, name := range c.RemoveHeaders {
+		if name == "" || strings.ContainsAny(name, "\r\n: \t") {
+			return nil, errors.New(`"close.removeHeaders" has an invalid header name: `, name)
+		}
+	}
+	return &freedom.Close{
+		TimeoutMs:          c.TimeoutMs,
+		CloseOnTimeout:     closeOnTimeout,
+		CloseOnNonHttp:     closeOnNonHTTP,
+		CloseOnNoHost:      closeOnNoHost,
+		RewriteHost:        c.RewriteHost,
+		OriginalHostHeader: c.OriginalHostHeader,
+		AppendHeaders:      c.AppendHeaders,
+		SetHeaders:         c.SetHeaders,
+		OverrideHeaders:    c.OverrideHeaders,
+		AddHeaders:         c.AddHeaders,
+		RemoveHeaders:      c.RemoveHeaders,
+		RemoveHeaderSpace:  c.RemoveHeaderSpace,
+	}, nil
+}
+
+// validateCloseHeaderMap rejects header names/values that could inject extra headers (CR/LF) or
+// are not valid header names (empty, or containing ":"/space/tab).
+func validateCloseHeaderMap(field string, m map[string]string) error {
+	for name, value := range m {
+		if name == "" || strings.ContainsAny(name, "\r\n: \t") {
+			return errors.New(`"close.`, field, `" has an invalid header name: `, name)
+		}
+		if strings.ContainsAny(value, "\r\n") {
+			return errors.New(`"close.`, field, `" value for "`, name, `" must not contain CR or LF`)
+		}
+	}
+	return nil
+}
+
+// parseFreedomCloseAction maps the "close"/"pass" strings (default "pass") to the proto bool.
+func parseFreedomCloseAction(s, name string) (bool, error) {
+	switch strings.ToLower(s) {
+	case "", "pass":
+		return false, nil
+	case "close":
+		return true, nil
+	default:
+		return false, errors.New("invalid ", name, `: want "close" or "pass"`)
+	}
 }
 
 func ParseNoise(noise *Noise) (*freedom.Noise, error) {

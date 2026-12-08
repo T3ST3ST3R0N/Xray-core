@@ -59,6 +59,15 @@ message StreamConfig {
   repeated xray.common.serial.TypedMessage udpmasks = 10;
   repeated xray.common.serial.TypedMessage tcpmasks = 11;
 
+  // Fork-only fields are numbered from 1000 so they never take upstream's next numbers.
+  // Family-specific outbound masks: applied (in place of the generic tcpmasks/
+  // udpmasks) only when the dialed connection's remote IP is of that family.
+  // Mutually exclusive with the generic list of the same protocol.
+  repeated xray.common.serial.TypedMessage tcp4masks = 1000;
+  repeated xray.common.serial.TypedMessage tcp6masks = 1001;
+  repeated xray.common.serial.TypedMessage udp4masks = 1002;
+  repeated xray.common.serial.TypedMessage udp6masks = 1003;
+
   QuicParams quic_params = 12;
 
   SocketConfig socket_settings = 6;
@@ -149,6 +158,53 @@ message SocketConfig {
   HappyEyeballsConfig happy_eyeballs = 22;
 
   repeated string trusted_x_forwarded_for = 23;
+
+  // Fork-only fields are numbered from 1000 so they never take upstream's next numbers.
+  // DialMode is a ";"-separated list of options for the first writes of a dialed TCP
+  // connection, e.g. "oob.0;ttl.1,10". See dialmode.go.
+  // Empty selects the default code.
+  string dial_mode = 1000;
+
+  // TcpKeepAliveCount is the maximum number of keepalive probes TCP sends
+  // before dropping a connection (TCP_KEEPCNT). 0 or unset keeps the OS
+  // default; a positive value is applied on every OS that supports it.
+  int32 tcp_keep_alive_count = 1001;
+
+  // TcpHandshakeTimeout is the deadline for the TCP connect, in milliseconds.
+  // 0 or unset keeps the default (16s); a positive value overrides it.
+  int32 tcp_handshake_timeout = 1002;
+
+  // Fallback groups the dial-level retry outbounds: one for when the direct dial
+  // fails, one for when it succeeds but the target never responds. Nil disables both.
+  FallbackConfig fallback = 1003;
+}
+
+message FallbackConfig {
+  // Outbound tag to reach the destination through when the direct system dial
+  // fails (the TCP handshake fails, or, with Happy Eyeballs, every IP attempt
+  // fails). Unlike dialer_proxy it does not replace the direct dial; it is used
+  // only after the direct dial has failed. Empty disables this fallback.
+  string failed_dial_fallback_dialer_proxy = 1;
+  // Outbound tag to replay the request through when the dial succeeds but the
+  // target sends no byte before the connection ends (FIN/RST/error) or wait_ms
+  // elapses. Empty disables this fallback.
+  string no_response_fallback_dialer_proxy = 2;
+  // Outbound tag to reach the destination through when a ForceIP domain_strategy
+  // resolves no IP for the target (DNS failed or returned empty). The fallback
+  // outbound resolves/routes the domain itself. Empty disables this fallback.
+  string no_ip_fallback_dialer_proxy = 3;
+  // Maximum request bytes to buffer for the no-response replay (0 = default
+  // 16 KiB). A request larger than this disarms the no-response fallback.
+  int32 max_buffer_size = 4;
+  // No-response fallback timer in milliseconds, measured from connect; 0 means
+  // only on FIN/RST/error.
+  int32 wait_ms = 5;
+  // PassPrimaryConnAddress applies only to no_response_fallback_dialer_proxy:
+  // when true, the fallback outbound is given the primary connection's remote
+  // address (IP and port) as the target instead of the original target, which
+  // may be an unresolved domain. Useful when the fallback outbound should reach
+  // exactly the address the primary dial connected to.
+  bool pass_primary_conn_address = 6;
 }
 
 message HappyEyeballsConfig {
@@ -156,4 +212,24 @@ message HappyEyeballsConfig {
   uint32 interleave = 2;
   uint64 try_delayMs = 3;
   uint32 max_concurrent_try = 4;
+
+  // SuccessDefinition is the point at which a connection attempt wins the race.
+  // See success_definition in draft-kuehlewind-happy-qlog and section 6.1 of
+  // draft-ietf-happy-happyeyeballs-v3.
+  enum SuccessDefinition {
+    // The first established TCP connection wins.
+    TcpConnected = 0;
+    // The first connection that completes and verifies the TLS or REALITY
+    // handshake wins. Without TLS or REALITY it is the same as TcpConnected.
+    TlsHandshakeComplete = 1;
+  }
+
+  SuccessDefinition success_definition = 5;
+
+  // Fork-only fields are numbered from 1000 so they never take upstream's next numbers.
+  // AssuranceFirstInterleave makes the first turn of each IP family try at
+  // least interleave IPs: a family with fewer IPs has its original list
+  // appended until it holds at least interleave IPs, so each IP appears the
+  // same number of times.
+  bool assurance_first_interleave = 1000;
 }

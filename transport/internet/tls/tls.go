@@ -83,6 +83,28 @@ func Server(c net.Conn, config *tls.Config) net.Conn {
 	return &Conn{Conn: tlsConn}
 }
 
+// DefaultHandshakeTimeout bounds the TLS handshake when tlsHandshakeTimeout is unset.
+const DefaultHandshakeTimeout = 16 * time.Second
+
+// HandshakeTimeout returns the configured TLS handshake deadline, or
+// DefaultHandshakeTimeout when unset.
+func (c *Config) HandshakeTimeout() time.Duration {
+	if c == nil || c.TlsHandshakeTimeout <= 0 {
+		return DefaultHandshakeTimeout
+	}
+	return time.Duration(c.TlsHandshakeTimeout) * time.Millisecond
+}
+
+// HandshakeTimeoutContext derives a context that bounds the TLS handshake to d when d > 0,
+// applying to both uTLS and native Go TLS (both honor context cancellation during the
+// handshake). The returned cancel is always safe to call.
+func HandshakeTimeoutContext(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, d)
+}
+
 type UConn struct {
 	*utls.UConn
 	suppressCloseNotify atomic.Bool
@@ -132,6 +154,13 @@ func (c *UConn) WebsocketHandshakeContext(ctx context.Context) error {
 		config.NextProtos = []string{"http/1.1"}
 		return c.HandshakeContext(ctx)
 	}
+	// Chrome won't send ApplicationSettingsExtension for h1 request
+	if slices.Equal(ALPN, []string{"http/1.1"}) {
+		c.Extensions = slices.DeleteFunc(c.Extensions, func(extension utls.TLSExtension) bool {
+			_, ok := extension.(*utls.ApplicationSettingsExtensionNew)
+			return ok
+		})
+	}
 	// Iterate over extensions and check for utls.ALPNExtension
 	hasALPNExtension := false
 	for _, extension := range c.Extensions {
@@ -142,7 +171,13 @@ func (c *UConn) WebsocketHandshakeContext(ctx context.Context) error {
 		}
 	}
 	if !hasALPNExtension { // Append extension if doesn't exists
-		c.Extensions = append(c.Extensions, &utls.ALPNExtension{AlpnProtocols: ALPN})
+		at := len(c.Extensions)
+		if at > 0 {
+			if _, ok := c.Extensions[at-1].(utls.PreSharedKeyExtension); ok {
+				at-- // pre_shared_key, which session resumption adds, must stay last
+			}
+		}
+		c.Extensions = slices.Insert(c.Extensions, at, utls.TLSExtension(&utls.ALPNExtension{AlpnProtocols: ALPN}))
 	}
 	// Rebuild the client hello and do the handshake
 	if err := c.BuildHandshakeState(); err != nil {
@@ -183,6 +218,10 @@ func GeneraticUClient(c net.Conn, config *tls.Config) *utls.UConn {
 	return utls.UClient(c, copyConfig(config), utls.HelloChrome_Auto)
 }
 
+// globalUTLSSessionCache is the uTLS-native client session cache (utls.ClientSessionCache
+// is a distinct interface from crypto/tls's, so globalSessionCache cannot be reused here).
+var globalUTLSSessionCache = utls.NewLRUClientSessionCache(128)
+
 func copyConfig(c *tls.Config) *utls.Config {
 	config := &utls.Config{
 		Rand:                           c.Rand,
@@ -193,6 +232,10 @@ func copyConfig(c *tls.Config) *utls.Config {
 		KeyLogWriter:                   c.KeyLogWriter,
 		EncryptedClientHelloConfigList: c.EncryptedClientHelloConfigList,
 		NextProtos:                     c.NextProtos,
+		ClientSessionCache:             globalUTLSSessionCache,
+		SessionTicketsDisabled:         c.SessionTicketsDisabled,
+		AlwaysIncludePSK:               !c.SessionTicketsDisabled,
+		OmitEmptyPsk:                   true,
 	}
 	if c.GetClientCertificate != nil {
 		config.GetClientCertificate = func(info *utls.CertificateRequestInfo) (*utls.Certificate, error) {

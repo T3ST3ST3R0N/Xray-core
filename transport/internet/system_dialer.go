@@ -49,6 +49,37 @@ func resolveSrcAddr(network net.Network, src net.Address) net.Addr {
 }
 
 func (d *DefaultSystemDialer) Dial(ctx context.Context, src net.Address, dest net.Destination, sockopt *SocketConfig) (net.Conn, error) {
+	// dialMode is a ";"-separated list of options, parsed (and validated) before the dial.
+	// An option that needs pre-dial changes would change a copy of sockopt, not sockopt
+	// itself, since every dial of the outbound shares it.
+	var dialOpts *dialModeOptions
+	if dialMode := sockopt.GetDialMode(); dialMode != "" {
+		opts, err := parseDialMode(dialMode)
+		if err != nil {
+			return nil, err
+		}
+		dialOpts = opts
+	}
+
+	conn, err := d.DialInitial(ctx, src, dest, sockopt)
+	if err != nil {
+		return conn, err
+	}
+
+	// Apply the oob and ttl options for the connection's remote IP family to its first
+	// writes, through one final writer. TCP only; UDP is left as is, and at most one oob
+	// and one ttl option match a given family.
+	if dialOpts != nil && dest.Network == net.Network_TCP {
+		ipv6 := addrIsIPv6(conn.RemoteAddr())
+		oob, ttl := forFamily(dialOpts.oob, ipv6), forFamily(dialOpts.ttl, ipv6)
+		if len(oob) > 0 || len(ttl) > 0 {
+			conn = newDialModeConn(conn, oob, ttl, ipv6)
+		}
+	}
+	return conn, err
+}
+
+func (d *DefaultSystemDialer) DialInitial(ctx context.Context, src net.Address, dest net.Destination, sockopt *SocketConfig) (net.Conn, error) {
 	errors.LogDebug(ctx, "dialing to "+dest.String())
 
 	if dest.Network == net.Network_UDP {
@@ -120,6 +151,7 @@ func (d *DefaultSystemDialer) Dial(ctx context.Context, src net.Address, dest ne
 		Count:    -1,
 	}
 	keepAlive := time.Duration(0)
+	handshakeTimeout := 16 * time.Second
 	if sockopt != nil {
 		if sockopt.TcpKeepAliveIdle*sockopt.TcpKeepAliveInterval < 0 {
 			return nil, errors.New("invalid TcpKeepAliveIdle or TcpKeepAliveInterval value: ", sockopt.TcpKeepAliveIdle, " ", sockopt.TcpKeepAliveInterval)
@@ -134,9 +166,18 @@ func (d *DefaultSystemDialer) Dial(ctx context.Context, src net.Address, dest ne
 		if sockopt.TcpKeepAliveInterval > 0 {
 			keepAliveConfig.Interval = time.Duration(sockopt.TcpKeepAliveInterval) * time.Second
 		}
+		// A positive count sets TCP_KEEPCNT; 0/unset leaves Count at -1 (OS default).
+		// Go applies this on every platform that supports it and no-ops elsewhere.
+		if sockopt.TcpKeepAliveCount > 0 {
+			keepAliveConfig.Count = int(sockopt.TcpKeepAliveCount)
+		}
+		// tcpHandshakeTimeout (ms) overrides the default 16s connect deadline; 0/unset keeps it.
+		if sockopt.TcpHandshakeTimeout > 0 {
+			handshakeTimeout = time.Duration(sockopt.TcpHandshakeTimeout) * time.Millisecond
+		}
 	}
 	dialer := &net.Dialer{
-		Timeout:         time.Second * 16,
+		Timeout:         handshakeTimeout,
 		LocalAddr:       resolveSrcAddr(dest.Network, src),
 		KeepAlive:       keepAlive,
 		KeepAliveConfig: keepAliveConfig,

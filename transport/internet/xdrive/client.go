@@ -209,7 +209,11 @@ func newServiceClient(connCtx context.Context, h1Hosts *sync.Map, streamSettings
 		}
 		// the dial outlives the request that started it, and a handshake that hangs
 		// would keep the one connection of the host to itself
-		ctx, cancel := context.WithTimeout(ctx, stall)
+		hto := min(stall, tlsConfig.HandshakeTimeout())
+		if tlsConfig.GetTlsHandshakeTimeout() > 0 {
+			hto = tlsConfig.HandshakeTimeout()
+		}
+		ctx, cancel := context.WithTimeout(ctx, hto)
 		defer cancel()
 		if err := tlsConn.(tls.Interface).HandshakeContext(ctx); err != nil {
 			conn.Close()
@@ -295,12 +299,12 @@ func newServiceClient(connCtx context.Context, h1Hosts *sync.Map, streamSettings
 				}
 				qconn, err := tr.Dial(ctx, udpAddr, gotlsConfig, cfg)
 				if err != nil {
-					tr.Close()
 					pktConn.Close()
+					tr.Close()
 					return nil, err
 				}
 				stop := context.AfterFunc(connCtx, func() { qconn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "") })
-				context.AfterFunc(qconn.Context(), func() { stop(); tr.Close(); pktConn.Close() })
+				context.AfterFunc(qconn.Context(), func() { stop(); pktConn.Close(); tr.Close() })
 				if quicParams.Congestion != "reno" {
 					congestion.UseBBR(qconn, bbr.Profile(quicParams.BbrProfile))
 				}

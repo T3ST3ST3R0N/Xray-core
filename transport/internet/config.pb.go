@@ -209,6 +209,58 @@ func (SocketConfig_TProxyMode) EnumDescriptor() ([]byte, []int) {
 	return file_transport_internet_config_proto_rawDescGZIP(), []int{4, 0}
 }
 
+// SuccessDefinition is the point at which a connection attempt wins the race.
+// See success_definition in draft-kuehlewind-happy-qlog and section 6.1 of
+// draft-ietf-happy-happyeyeballs-v3.
+type HappyEyeballsConfig_SuccessDefinition int32
+
+const (
+	// The first established TCP connection wins.
+	HappyEyeballsConfig_TcpConnected HappyEyeballsConfig_SuccessDefinition = 0
+	// The first connection that completes and verifies the TLS or REALITY
+	// handshake wins. Without TLS or REALITY it is the same as TcpConnected.
+	HappyEyeballsConfig_TlsHandshakeComplete HappyEyeballsConfig_SuccessDefinition = 1
+)
+
+// Enum value maps for HappyEyeballsConfig_SuccessDefinition.
+var (
+	HappyEyeballsConfig_SuccessDefinition_name = map[int32]string{
+		0: "TcpConnected",
+		1: "TlsHandshakeComplete",
+	}
+	HappyEyeballsConfig_SuccessDefinition_value = map[string]int32{
+		"TcpConnected":         0,
+		"TlsHandshakeComplete": 1,
+	}
+)
+
+func (x HappyEyeballsConfig_SuccessDefinition) Enum() *HappyEyeballsConfig_SuccessDefinition {
+	p := new(HappyEyeballsConfig_SuccessDefinition)
+	*p = x
+	return p
+}
+
+func (x HappyEyeballsConfig_SuccessDefinition) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (HappyEyeballsConfig_SuccessDefinition) Descriptor() protoreflect.EnumDescriptor {
+	return file_transport_internet_config_proto_enumTypes[3].Descriptor()
+}
+
+func (HappyEyeballsConfig_SuccessDefinition) Type() protoreflect.EnumType {
+	return &file_transport_internet_config_proto_enumTypes[3]
+}
+
+func (x HappyEyeballsConfig_SuccessDefinition) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use HappyEyeballsConfig_SuccessDefinition.Descriptor instead.
+func (HappyEyeballsConfig_SuccessDefinition) EnumDescriptor() ([]byte, []int) {
+	return file_transport_internet_config_proto_rawDescGZIP(), []int{6, 0}
+}
+
 type TransportConfig struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Transport protocol name.
@@ -276,10 +328,18 @@ type StreamConfig struct {
 	SecuritySettings []*serial.TypedMessage `protobuf:"bytes,4,rep,name=security_settings,json=securitySettings,proto3" json:"security_settings,omitempty"`
 	Udpmasks         []*serial.TypedMessage `protobuf:"bytes,10,rep,name=udpmasks,proto3" json:"udpmasks,omitempty"`
 	Tcpmasks         []*serial.TypedMessage `protobuf:"bytes,11,rep,name=tcpmasks,proto3" json:"tcpmasks,omitempty"`
-	QuicParams       *QuicParams            `protobuf:"bytes,12,opt,name=quic_params,json=quicParams,proto3" json:"quic_params,omitempty"`
-	SocketSettings   *SocketConfig          `protobuf:"bytes,6,opt,name=socket_settings,json=socketSettings,proto3" json:"socket_settings,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Fork-only fields are numbered from 1000 so they never take upstream's next numbers.
+	// Family-specific outbound masks: applied (in place of the generic tcpmasks/
+	// udpmasks) only when the dialed connection's remote IP is of that family.
+	// Mutually exclusive with the generic list of the same protocol.
+	Tcp4Masks      []*serial.TypedMessage `protobuf:"bytes,1000,rep,name=tcp4masks,proto3" json:"tcp4masks,omitempty"`
+	Tcp6Masks      []*serial.TypedMessage `protobuf:"bytes,1001,rep,name=tcp6masks,proto3" json:"tcp6masks,omitempty"`
+	Udp4Masks      []*serial.TypedMessage `protobuf:"bytes,1002,rep,name=udp4masks,proto3" json:"udp4masks,omitempty"`
+	Udp6Masks      []*serial.TypedMessage `protobuf:"bytes,1003,rep,name=udp6masks,proto3" json:"udp6masks,omitempty"`
+	QuicParams     *QuicParams            `protobuf:"bytes,12,opt,name=quic_params,json=quicParams,proto3" json:"quic_params,omitempty"`
+	SocketSettings *SocketConfig          `protobuf:"bytes,6,opt,name=socket_settings,json=socketSettings,proto3" json:"socket_settings,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *StreamConfig) Reset() {
@@ -364,6 +424,34 @@ func (x *StreamConfig) GetUdpmasks() []*serial.TypedMessage {
 func (x *StreamConfig) GetTcpmasks() []*serial.TypedMessage {
 	if x != nil {
 		return x.Tcpmasks
+	}
+	return nil
+}
+
+func (x *StreamConfig) GetTcp4Masks() []*serial.TypedMessage {
+	if x != nil {
+		return x.Tcp4Masks
+	}
+	return nil
+}
+
+func (x *StreamConfig) GetTcp6Masks() []*serial.TypedMessage {
+	if x != nil {
+		return x.Tcp6Masks
+	}
+	return nil
+}
+
+func (x *StreamConfig) GetUdp4Masks() []*serial.TypedMessage {
+	if x != nil {
+		return x.Udp4Masks
+	}
+	return nil
+}
+
+func (x *StreamConfig) GetUdp6Masks() []*serial.TypedMessage {
+	if x != nil {
+		return x.Udp6Masks
 	}
 	return nil
 }
@@ -659,8 +747,23 @@ type SocketConfig struct {
 	AddressPortStrategy        AddressPortStrategy  `protobuf:"varint,21,opt,name=address_port_strategy,json=addressPortStrategy,proto3,enum=xray.transport.internet.AddressPortStrategy" json:"address_port_strategy,omitempty"`
 	HappyEyeballs              *HappyEyeballsConfig `protobuf:"bytes,22,opt,name=happy_eyeballs,json=happyEyeballs,proto3" json:"happy_eyeballs,omitempty"`
 	TrustedXForwardedFor       []string             `protobuf:"bytes,23,rep,name=trusted_x_forwarded_for,json=trustedXForwardedFor,proto3" json:"trusted_x_forwarded_for,omitempty"`
-	unknownFields              protoimpl.UnknownFields
-	sizeCache                  protoimpl.SizeCache
+	// Fork-only fields are numbered from 1000 so they never take upstream's next numbers.
+	// DialMode is a ";"-separated list of options for the first writes of a dialed TCP
+	// connection, e.g. "oob.0;ttl.1,10". See dialmode.go.
+	// Empty selects the default code.
+	DialMode string `protobuf:"bytes,1000,opt,name=dial_mode,json=dialMode,proto3" json:"dial_mode,omitempty"`
+	// TcpKeepAliveCount is the maximum number of keepalive probes TCP sends
+	// before dropping a connection (TCP_KEEPCNT). 0 or unset keeps the OS
+	// default; a positive value is applied on every OS that supports it.
+	TcpKeepAliveCount int32 `protobuf:"varint,1001,opt,name=tcp_keep_alive_count,json=tcpKeepAliveCount,proto3" json:"tcp_keep_alive_count,omitempty"`
+	// TcpHandshakeTimeout is the deadline for the TCP connect, in milliseconds.
+	// 0 or unset keeps the default (16s); a positive value overrides it.
+	TcpHandshakeTimeout int32 `protobuf:"varint,1002,opt,name=tcp_handshake_timeout,json=tcpHandshakeTimeout,proto3" json:"tcp_handshake_timeout,omitempty"`
+	// Fallback groups the dial-level retry outbounds: one for when the direct dial
+	// fails, one for when it succeeds but the target never responds. Nil disables both.
+	Fallback      *FallbackConfig `protobuf:"bytes,1003,opt,name=fallback,proto3" json:"fallback,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SocketConfig) Reset() {
@@ -840,19 +943,157 @@ func (x *SocketConfig) GetTrustedXForwardedFor() []string {
 	return nil
 }
 
+func (x *SocketConfig) GetDialMode() string {
+	if x != nil {
+		return x.DialMode
+	}
+	return ""
+}
+
+func (x *SocketConfig) GetTcpKeepAliveCount() int32 {
+	if x != nil {
+		return x.TcpKeepAliveCount
+	}
+	return 0
+}
+
+func (x *SocketConfig) GetTcpHandshakeTimeout() int32 {
+	if x != nil {
+		return x.TcpHandshakeTimeout
+	}
+	return 0
+}
+
+func (x *SocketConfig) GetFallback() *FallbackConfig {
+	if x != nil {
+		return x.Fallback
+	}
+	return nil
+}
+
+type FallbackConfig struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Outbound tag to reach the destination through when the direct system dial
+	// fails (the TCP handshake fails, or, with Happy Eyeballs, every IP attempt
+	// fails). Unlike dialer_proxy it does not replace the direct dial; it is used
+	// only after the direct dial has failed. Empty disables this fallback.
+	FailedDialFallbackDialerProxy string `protobuf:"bytes,1,opt,name=failed_dial_fallback_dialer_proxy,json=failedDialFallbackDialerProxy,proto3" json:"failed_dial_fallback_dialer_proxy,omitempty"`
+	// Outbound tag to replay the request through when the dial succeeds but the
+	// target sends no byte before the connection ends (FIN/RST/error) or wait_ms
+	// elapses. Empty disables this fallback.
+	NoResponseFallbackDialerProxy string `protobuf:"bytes,2,opt,name=no_response_fallback_dialer_proxy,json=noResponseFallbackDialerProxy,proto3" json:"no_response_fallback_dialer_proxy,omitempty"`
+	// Outbound tag to reach the destination through when a ForceIP domain_strategy
+	// resolves no IP for the target (DNS failed or returned empty). The fallback
+	// outbound resolves/routes the domain itself. Empty disables this fallback.
+	NoIpFallbackDialerProxy string `protobuf:"bytes,3,opt,name=no_ip_fallback_dialer_proxy,json=noIpFallbackDialerProxy,proto3" json:"no_ip_fallback_dialer_proxy,omitempty"`
+	// Maximum request bytes to buffer for the no-response replay (0 = default
+	// 16 KiB). A request larger than this disarms the no-response fallback.
+	MaxBufferSize int32 `protobuf:"varint,4,opt,name=max_buffer_size,json=maxBufferSize,proto3" json:"max_buffer_size,omitempty"`
+	// No-response fallback timer in milliseconds, measured from connect; 0 means
+	// only on FIN/RST/error.
+	WaitMs int32 `protobuf:"varint,5,opt,name=wait_ms,json=waitMs,proto3" json:"wait_ms,omitempty"`
+	// PassPrimaryConnAddress applies only to no_response_fallback_dialer_proxy:
+	// when true, the fallback outbound is given the primary connection's remote
+	// address (IP and port) as the target instead of the original target, which
+	// may be an unresolved domain. Useful when the fallback outbound should reach
+	// exactly the address the primary dial connected to.
+	PassPrimaryConnAddress bool `protobuf:"varint,6,opt,name=pass_primary_conn_address,json=passPrimaryConnAddress,proto3" json:"pass_primary_conn_address,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
+}
+
+func (x *FallbackConfig) Reset() {
+	*x = FallbackConfig{}
+	mi := &file_transport_internet_config_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FallbackConfig) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FallbackConfig) ProtoMessage() {}
+
+func (x *FallbackConfig) ProtoReflect() protoreflect.Message {
+	mi := &file_transport_internet_config_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FallbackConfig.ProtoReflect.Descriptor instead.
+func (*FallbackConfig) Descriptor() ([]byte, []int) {
+	return file_transport_internet_config_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *FallbackConfig) GetFailedDialFallbackDialerProxy() string {
+	if x != nil {
+		return x.FailedDialFallbackDialerProxy
+	}
+	return ""
+}
+
+func (x *FallbackConfig) GetNoResponseFallbackDialerProxy() string {
+	if x != nil {
+		return x.NoResponseFallbackDialerProxy
+	}
+	return ""
+}
+
+func (x *FallbackConfig) GetNoIpFallbackDialerProxy() string {
+	if x != nil {
+		return x.NoIpFallbackDialerProxy
+	}
+	return ""
+}
+
+func (x *FallbackConfig) GetMaxBufferSize() int32 {
+	if x != nil {
+		return x.MaxBufferSize
+	}
+	return 0
+}
+
+func (x *FallbackConfig) GetWaitMs() int32 {
+	if x != nil {
+		return x.WaitMs
+	}
+	return 0
+}
+
+func (x *FallbackConfig) GetPassPrimaryConnAddress() bool {
+	if x != nil {
+		return x.PassPrimaryConnAddress
+	}
+	return false
+}
+
 type HappyEyeballsConfig struct {
-	state            protoimpl.MessageState `protogen:"open.v1"`
-	PrioritizeIpv6   bool                   `protobuf:"varint,1,opt,name=prioritize_ipv6,json=prioritizeIpv6,proto3" json:"prioritize_ipv6,omitempty"`
-	Interleave       uint32                 `protobuf:"varint,2,opt,name=interleave,proto3" json:"interleave,omitempty"`
-	TryDelayMs       uint64                 `protobuf:"varint,3,opt,name=try_delayMs,json=tryDelayMs,proto3" json:"try_delayMs,omitempty"`
-	MaxConcurrentTry uint32                 `protobuf:"varint,4,opt,name=max_concurrent_try,json=maxConcurrentTry,proto3" json:"max_concurrent_try,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	state             protoimpl.MessageState                `protogen:"open.v1"`
+	PrioritizeIpv6    bool                                  `protobuf:"varint,1,opt,name=prioritize_ipv6,json=prioritizeIpv6,proto3" json:"prioritize_ipv6,omitempty"`
+	Interleave        uint32                                `protobuf:"varint,2,opt,name=interleave,proto3" json:"interleave,omitempty"`
+	TryDelayMs        uint64                                `protobuf:"varint,3,opt,name=try_delayMs,json=tryDelayMs,proto3" json:"try_delayMs,omitempty"`
+	MaxConcurrentTry  uint32                                `protobuf:"varint,4,opt,name=max_concurrent_try,json=maxConcurrentTry,proto3" json:"max_concurrent_try,omitempty"`
+	SuccessDefinition HappyEyeballsConfig_SuccessDefinition `protobuf:"varint,5,opt,name=success_definition,json=successDefinition,proto3,enum=xray.transport.internet.HappyEyeballsConfig_SuccessDefinition" json:"success_definition,omitempty"`
+	// Fork-only fields are numbered from 1000 so they never take upstream's next numbers.
+	// AssuranceFirstInterleave makes the first turn of each IP family try at
+	// least interleave IPs: a family with fewer IPs has its original list
+	// appended until it holds at least interleave IPs, so each IP appears the
+	// same number of times.
+	AssuranceFirstInterleave bool `protobuf:"varint,1000,opt,name=assurance_first_interleave,json=assuranceFirstInterleave,proto3" json:"assurance_first_interleave,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *HappyEyeballsConfig) Reset() {
 	*x = HappyEyeballsConfig{}
-	mi := &file_transport_internet_config_proto_msgTypes[5]
+	mi := &file_transport_internet_config_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -864,7 +1105,7 @@ func (x *HappyEyeballsConfig) String() string {
 func (*HappyEyeballsConfig) ProtoMessage() {}
 
 func (x *HappyEyeballsConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_transport_internet_config_proto_msgTypes[5]
+	mi := &file_transport_internet_config_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -877,7 +1118,7 @@ func (x *HappyEyeballsConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HappyEyeballsConfig.ProtoReflect.Descriptor instead.
 func (*HappyEyeballsConfig) Descriptor() ([]byte, []int) {
-	return file_transport_internet_config_proto_rawDescGZIP(), []int{5}
+	return file_transport_internet_config_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *HappyEyeballsConfig) GetPrioritizeIpv6() bool {
@@ -908,6 +1149,20 @@ func (x *HappyEyeballsConfig) GetMaxConcurrentTry() uint32 {
 	return 0
 }
 
+func (x *HappyEyeballsConfig) GetSuccessDefinition() HappyEyeballsConfig_SuccessDefinition {
+	if x != nil {
+		return x.SuccessDefinition
+	}
+	return HappyEyeballsConfig_TcpConnected
+}
+
+func (x *HappyEyeballsConfig) GetAssuranceFirstInterleave() bool {
+	if x != nil {
+		return x.AssuranceFirstInterleave
+	}
+	return false
+}
+
 var File_transport_internet_config_proto protoreflect.FileDescriptor
 
 const file_transport_internet_config_proto_rawDesc = "" +
@@ -915,7 +1170,7 @@ const file_transport_internet_config_proto_rawDesc = "" +
 	"\x1ftransport/internet/config.proto\x12\x17xray.transport.internet\x1a!common/serial/typed_message.proto\x1a\x18common/net/address.proto\"t\n" +
 	"\x0fTransportConfig\x12#\n" +
 	"\rprotocol_name\x18\x03 \x01(\tR\fprotocolName\x12<\n" +
-	"\bsettings\x18\x02 \x01(\v2 .xray.common.serial.TypedMessageR\bsettings\"\xdd\x04\n" +
+	"\bsettings\x18\x02 \x01(\v2 .xray.common.serial.TypedMessageR\bsettings\"\xe1\x06\n" +
 	"\fStreamConfig\x125\n" +
 	"\aaddress\x18\b \x01(\v2\x1b.xray.common.net.IPOrDomainR\aaddress\x12\x12\n" +
 	"\x04port\x18\t \x01(\rR\x04port\x12#\n" +
@@ -925,7 +1180,11 @@ const file_transport_internet_config_proto_rawDesc = "" +
 	"\x11security_settings\x18\x04 \x03(\v2 .xray.common.serial.TypedMessageR\x10securitySettings\x12<\n" +
 	"\budpmasks\x18\n" +
 	" \x03(\v2 .xray.common.serial.TypedMessageR\budpmasks\x12<\n" +
-	"\btcpmasks\x18\v \x03(\v2 .xray.common.serial.TypedMessageR\btcpmasks\x12D\n" +
+	"\btcpmasks\x18\v \x03(\v2 .xray.common.serial.TypedMessageR\btcpmasks\x12?\n" +
+	"\ttcp4masks\x18\xe8\a \x03(\v2 .xray.common.serial.TypedMessageR\ttcp4masks\x12?\n" +
+	"\ttcp6masks\x18\xe9\a \x03(\v2 .xray.common.serial.TypedMessageR\ttcp6masks\x12?\n" +
+	"\tudp4masks\x18\xea\a \x03(\v2 .xray.common.serial.TypedMessageR\tudp4masks\x12?\n" +
+	"\tudp6masks\x18\xeb\a \x03(\v2 .xray.common.serial.TypedMessageR\tudp6masks\x12D\n" +
 	"\vquic_params\x18\f \x01(\v2#.xray.transport.internet.QuicParamsR\n" +
 	"quicParams\x12N\n" +
 	"\x0fsocket_settings\x18\x06 \x01(\v2%.xray.transport.internet.SocketConfigR\x0esocketSettings\"\x8d\x06\n" +
@@ -960,7 +1219,8 @@ const file_transport_internet_config_proto_rawDesc = "" +
 	"\x05level\x18\x03 \x01(\tR\x05level\x12\x10\n" +
 	"\x03opt\x18\x04 \x01(\tR\x03opt\x12\x14\n" +
 	"\x05value\x18\x05 \x01(\tR\x05value\x12\x12\n" +
-	"\x04type\x18\x06 \x01(\tR\x04type\"\xc9\b\n" +
+	"\x04type\x18\x06 \x01(\tR\x04type\"\x94\n" +
+	"\n" +
 	"\fSocketConfig\x12\x12\n" +
 	"\x04mark\x18\x01 \x01(\x05R\x04mark\x12\x10\n" +
 	"\x03tfo\x18\x02 \x01(\x05R\x03tfo\x12H\n" +
@@ -983,13 +1243,24 @@ const file_transport_internet_config_proto_rawDesc = "" +
 	"\rcustomSockopt\x18\x14 \x03(\v2&.xray.transport.internet.CustomSockoptR\rcustomSockopt\x12`\n" +
 	"\x15address_port_strategy\x18\x15 \x01(\x0e2,.xray.transport.internet.AddressPortStrategyR\x13addressPortStrategy\x12S\n" +
 	"\x0ehappy_eyeballs\x18\x16 \x01(\v2,.xray.transport.internet.HappyEyeballsConfigR\rhappyEyeballs\x125\n" +
-	"\x17trusted_x_forwarded_for\x18\x17 \x03(\tR\x14trustedXForwardedFor\"/\n" +
+	"\x17trusted_x_forwarded_for\x18\x17 \x03(\tR\x14trustedXForwardedFor\x12\x1c\n" +
+	"\tdial_mode\x18\xe8\a \x01(\tR\bdialMode\x120\n" +
+	"\x14tcp_keep_alive_count\x18\xe9\a \x01(\x05R\x11tcpKeepAliveCount\x123\n" +
+	"\x15tcp_handshake_timeout\x18\xea\a \x01(\x05R\x13tcpHandshakeTimeout\x12D\n" +
+	"\bfallback\x18\xeb\a \x01(\v2'.xray.transport.internet.FallbackConfigR\bfallback\"/\n" +
 	"\n" +
 	"TProxyMode\x12\a\n" +
 	"\x03Off\x10\x00\x12\n" +
 	"\n" +
 	"\x06TProxy\x10\x01\x12\f\n" +
-	"\bRedirect\x10\x02\"\xad\x01\n" +
+	"\bRedirect\x10\x02\"\xde\x02\n" +
+	"\x0eFallbackConfig\x12H\n" +
+	"!failed_dial_fallback_dialer_proxy\x18\x01 \x01(\tR\x1dfailedDialFallbackDialerProxy\x12H\n" +
+	"!no_response_fallback_dialer_proxy\x18\x02 \x01(\tR\x1dnoResponseFallbackDialerProxy\x12<\n" +
+	"\x1bno_ip_fallback_dialer_proxy\x18\x03 \x01(\tR\x17noIpFallbackDialerProxy\x12&\n" +
+	"\x0fmax_buffer_size\x18\x04 \x01(\x05R\rmaxBufferSize\x12\x17\n" +
+	"\await_ms\x18\x05 \x01(\x05R\x06waitMs\x129\n" +
+	"\x19pass_primary_conn_address\x18\x06 \x01(\bR\x16passPrimaryConnAddress\"\x9c\x03\n" +
 	"\x13HappyEyeballsConfig\x12'\n" +
 	"\x0fprioritize_ipv6\x18\x01 \x01(\bR\x0eprioritizeIpv6\x12\x1e\n" +
 	"\n" +
@@ -997,7 +1268,12 @@ const file_transport_internet_config_proto_rawDesc = "" +
 	"interleave\x12\x1f\n" +
 	"\vtry_delayMs\x18\x03 \x01(\x04R\n" +
 	"tryDelayMs\x12,\n" +
-	"\x12max_concurrent_try\x18\x04 \x01(\rR\x10maxConcurrentTry*\xa9\x01\n" +
+	"\x12max_concurrent_try\x18\x04 \x01(\rR\x10maxConcurrentTry\x12m\n" +
+	"\x12success_definition\x18\x05 \x01(\x0e2>.xray.transport.internet.HappyEyeballsConfig.SuccessDefinitionR\x11successDefinition\x12=\n" +
+	"\x1aassurance_first_interleave\x18\xe8\a \x01(\bR\x18assuranceFirstInterleave\"?\n" +
+	"\x11SuccessDefinition\x12\x10\n" +
+	"\fTcpConnected\x10\x00\x12\x18\n" +
+	"\x14TlsHandshakeComplete\x10\x01*\xa9\x01\n" +
 	"\x0eDomainStrategy\x12\t\n" +
 	"\x05AS_IS\x10\x00\x12\n" +
 	"\n" +
@@ -1036,40 +1312,48 @@ func file_transport_internet_config_proto_rawDescGZIP() []byte {
 	return file_transport_internet_config_proto_rawDescData
 }
 
-var file_transport_internet_config_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_transport_internet_config_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_transport_internet_config_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
+var file_transport_internet_config_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_transport_internet_config_proto_goTypes = []any{
-	(DomainStrategy)(0),          // 0: xray.transport.internet.DomainStrategy
-	(AddressPortStrategy)(0),     // 1: xray.transport.internet.AddressPortStrategy
-	(SocketConfig_TProxyMode)(0), // 2: xray.transport.internet.SocketConfig.TProxyMode
-	(*TransportConfig)(nil),      // 3: xray.transport.internet.TransportConfig
-	(*StreamConfig)(nil),         // 4: xray.transport.internet.StreamConfig
-	(*QuicParams)(nil),           // 5: xray.transport.internet.QuicParams
-	(*CustomSockopt)(nil),        // 6: xray.transport.internet.CustomSockopt
-	(*SocketConfig)(nil),         // 7: xray.transport.internet.SocketConfig
-	(*HappyEyeballsConfig)(nil),  // 8: xray.transport.internet.HappyEyeballsConfig
-	(*serial.TypedMessage)(nil),  // 9: xray.common.serial.TypedMessage
-	(*net.IPOrDomain)(nil),       // 10: xray.common.net.IPOrDomain
+	(DomainStrategy)(0),                        // 0: xray.transport.internet.DomainStrategy
+	(AddressPortStrategy)(0),                   // 1: xray.transport.internet.AddressPortStrategy
+	(SocketConfig_TProxyMode)(0),               // 2: xray.transport.internet.SocketConfig.TProxyMode
+	(HappyEyeballsConfig_SuccessDefinition)(0), // 3: xray.transport.internet.HappyEyeballsConfig.SuccessDefinition
+	(*TransportConfig)(nil),                    // 4: xray.transport.internet.TransportConfig
+	(*StreamConfig)(nil),                       // 5: xray.transport.internet.StreamConfig
+	(*QuicParams)(nil),                         // 6: xray.transport.internet.QuicParams
+	(*CustomSockopt)(nil),                      // 7: xray.transport.internet.CustomSockopt
+	(*SocketConfig)(nil),                       // 8: xray.transport.internet.SocketConfig
+	(*FallbackConfig)(nil),                     // 9: xray.transport.internet.FallbackConfig
+	(*HappyEyeballsConfig)(nil),                // 10: xray.transport.internet.HappyEyeballsConfig
+	(*serial.TypedMessage)(nil),                // 11: xray.common.serial.TypedMessage
+	(*net.IPOrDomain)(nil),                     // 12: xray.common.net.IPOrDomain
 }
 var file_transport_internet_config_proto_depIdxs = []int32{
-	9,  // 0: xray.transport.internet.TransportConfig.settings:type_name -> xray.common.serial.TypedMessage
-	10, // 1: xray.transport.internet.StreamConfig.address:type_name -> xray.common.net.IPOrDomain
-	3,  // 2: xray.transport.internet.StreamConfig.transport_settings:type_name -> xray.transport.internet.TransportConfig
-	9,  // 3: xray.transport.internet.StreamConfig.security_settings:type_name -> xray.common.serial.TypedMessage
-	9,  // 4: xray.transport.internet.StreamConfig.udpmasks:type_name -> xray.common.serial.TypedMessage
-	9,  // 5: xray.transport.internet.StreamConfig.tcpmasks:type_name -> xray.common.serial.TypedMessage
-	5,  // 6: xray.transport.internet.StreamConfig.quic_params:type_name -> xray.transport.internet.QuicParams
-	7,  // 7: xray.transport.internet.StreamConfig.socket_settings:type_name -> xray.transport.internet.SocketConfig
-	2,  // 8: xray.transport.internet.SocketConfig.tproxy:type_name -> xray.transport.internet.SocketConfig.TProxyMode
-	0,  // 9: xray.transport.internet.SocketConfig.domain_strategy:type_name -> xray.transport.internet.DomainStrategy
-	6,  // 10: xray.transport.internet.SocketConfig.customSockopt:type_name -> xray.transport.internet.CustomSockopt
-	1,  // 11: xray.transport.internet.SocketConfig.address_port_strategy:type_name -> xray.transport.internet.AddressPortStrategy
-	8,  // 12: xray.transport.internet.SocketConfig.happy_eyeballs:type_name -> xray.transport.internet.HappyEyeballsConfig
-	13, // [13:13] is the sub-list for method output_type
-	13, // [13:13] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	11, // 0: xray.transport.internet.TransportConfig.settings:type_name -> xray.common.serial.TypedMessage
+	12, // 1: xray.transport.internet.StreamConfig.address:type_name -> xray.common.net.IPOrDomain
+	4,  // 2: xray.transport.internet.StreamConfig.transport_settings:type_name -> xray.transport.internet.TransportConfig
+	11, // 3: xray.transport.internet.StreamConfig.security_settings:type_name -> xray.common.serial.TypedMessage
+	11, // 4: xray.transport.internet.StreamConfig.udpmasks:type_name -> xray.common.serial.TypedMessage
+	11, // 5: xray.transport.internet.StreamConfig.tcpmasks:type_name -> xray.common.serial.TypedMessage
+	11, // 6: xray.transport.internet.StreamConfig.tcp4masks:type_name -> xray.common.serial.TypedMessage
+	11, // 7: xray.transport.internet.StreamConfig.tcp6masks:type_name -> xray.common.serial.TypedMessage
+	11, // 8: xray.transport.internet.StreamConfig.udp4masks:type_name -> xray.common.serial.TypedMessage
+	11, // 9: xray.transport.internet.StreamConfig.udp6masks:type_name -> xray.common.serial.TypedMessage
+	6,  // 10: xray.transport.internet.StreamConfig.quic_params:type_name -> xray.transport.internet.QuicParams
+	8,  // 11: xray.transport.internet.StreamConfig.socket_settings:type_name -> xray.transport.internet.SocketConfig
+	2,  // 12: xray.transport.internet.SocketConfig.tproxy:type_name -> xray.transport.internet.SocketConfig.TProxyMode
+	0,  // 13: xray.transport.internet.SocketConfig.domain_strategy:type_name -> xray.transport.internet.DomainStrategy
+	7,  // 14: xray.transport.internet.SocketConfig.customSockopt:type_name -> xray.transport.internet.CustomSockopt
+	1,  // 15: xray.transport.internet.SocketConfig.address_port_strategy:type_name -> xray.transport.internet.AddressPortStrategy
+	10, // 16: xray.transport.internet.SocketConfig.happy_eyeballs:type_name -> xray.transport.internet.HappyEyeballsConfig
+	9,  // 17: xray.transport.internet.SocketConfig.fallback:type_name -> xray.transport.internet.FallbackConfig
+	3,  // 18: xray.transport.internet.HappyEyeballsConfig.success_definition:type_name -> xray.transport.internet.HappyEyeballsConfig.SuccessDefinition
+	19, // [19:19] is the sub-list for method output_type
+	19, // [19:19] is the sub-list for method input_type
+	19, // [19:19] is the sub-list for extension type_name
+	19, // [19:19] is the sub-list for extension extendee
+	0,  // [0:19] is the sub-list for field type_name
 }
 
 func init() { file_transport_internet_config_proto_init() }
@@ -1082,8 +1366,8 @@ func file_transport_internet_config_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_transport_internet_config_proto_rawDesc), len(file_transport_internet_config_proto_rawDesc)),
-			NumEnums:      3,
-			NumMessages:   6,
+			NumEnums:      4,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -160,6 +160,108 @@ func TestSocketConfig(t *testing.T) {
 	if expectedOutput.ParseTFOValue() != -1 {
 		t.Fatalf("unexpected parsed TFO value, which should be -1")
 	}
+
+	// test "dialMode": a valid value is passed through as-is
+	expectedOutput = &internet.SocketConfig{
+		DialMode:      "oob.0;ttl.1,10",
+		HappyEyeballs: &internet.HappyEyeballsConfig{Interleave: 1, TryDelayMs: 0, PrioritizeIpv6: false, MaxConcurrentTry: 4},
+	}
+	runMultiTestCase(t, []TestCase{
+		{
+			Input: `{
+				"dialMode": "oob.0;ttl.1,10"
+			}`,
+			Parser: createParser(),
+			Output: expectedOutput,
+		},
+	})
+	if _, err := createParser()(`{"dialMode": "custom"}`); err == nil {
+		t.Fatal(`expected an error for "dialMode": "custom"`)
+	}
+}
+
+func TestSocketConfigHappyEyeballsSuccessDefinition(t *testing.T) {
+	parser := func(s string) (proto.Message, error) {
+		config := new(SocketConfig)
+		if err := json.Unmarshal([]byte(s), config); err != nil {
+			return nil, err
+		}
+		return config.Build()
+	}
+	happyEyeballs := func(successDefinition internet.HappyEyeballsConfig_SuccessDefinition) *internet.SocketConfig {
+		return &internet.SocketConfig{
+			HappyEyeballs: &internet.HappyEyeballsConfig{
+				Interleave:        1,
+				TryDelayMs:        250,
+				MaxConcurrentTry:  4,
+				SuccessDefinition: successDefinition,
+			},
+		}
+	}
+
+	runMultiTestCase(t, []TestCase{
+		{
+			Input:  `{"happyEyeballs": {"tryDelayMs": 250}}`,
+			Parser: parser,
+			Output: happyEyeballs(internet.HappyEyeballsConfig_TcpConnected),
+		},
+		{
+			Input:  `{"happyEyeballs": {"tryDelayMs": 250, "successDefinition": "tcpConnected"}}`,
+			Parser: parser,
+			Output: happyEyeballs(internet.HappyEyeballsConfig_TcpConnected),
+		},
+		{
+			Input:  `{"happyEyeballs": {"tryDelayMs": 250, "successDefinition": "tlsHandshakeComplete"}}`,
+			Parser: parser,
+			Output: happyEyeballs(internet.HappyEyeballsConfig_TlsHandshakeComplete),
+		},
+		{
+			Input:  `{"happyEyeballs": {"tryDelayMs": 250, "successDefinition": "TlsHandshakeComplete"}}`,
+			Parser: parser,
+			Output: happyEyeballs(internet.HappyEyeballsConfig_TlsHandshakeComplete),
+		},
+	})
+
+	for _, input := range []string{
+		`{"happyEyeballs": {"tryDelayMs": 250, "successDefinition": "tls"}}`,
+		`{"happyEyeballs": {"tryDelayMs": 250, "successDefinition": "serverHello"}}`,
+	} {
+		if _, err := parser(input); err == nil {
+			t.Fatalf("expected an error for %s", input)
+		}
+	}
+}
+
+func TestSocketConfigFallbackPassPrimaryConnAddress(t *testing.T) {
+	parser := func(s string) (proto.Message, error) {
+		config := new(SocketConfig)
+		if err := json.Unmarshal([]byte(s), config); err != nil {
+			return nil, err
+		}
+		return config.Build()
+	}
+	fallback := func(passPrimaryConnAddress bool) *internet.SocketConfig {
+		return &internet.SocketConfig{
+			HappyEyeballs: &internet.HappyEyeballsConfig{Interleave: 1, TryDelayMs: 0, PrioritizeIpv6: false, MaxConcurrentTry: 4},
+			Fallback: &internet.FallbackConfig{
+				NoResponseFallbackDialerProxy: "proxy-out",
+				PassPrimaryConnAddress:        passPrimaryConnAddress,
+			},
+		}
+	}
+
+	runMultiTestCase(t, []TestCase{
+		{
+			Input:  `{"fallback": {"noResponseFallbackDialerProxy": "proxy-out"}}`,
+			Parser: parser,
+			Output: fallback(false),
+		},
+		{
+			Input:  `{"fallback": {"noResponseFallbackDialerProxy": "proxy-out", "passPrimaryConnAddress": true}}`,
+			Parser: parser,
+			Output: fallback(true),
+		},
+	})
 }
 
 func TestHeaderCustomUDPBuild(t *testing.T) {
