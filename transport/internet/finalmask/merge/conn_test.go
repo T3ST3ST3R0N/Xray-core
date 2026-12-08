@@ -50,3 +50,13 @@ func TestMergeCloseDoesNotHangBehindAStalledWrite(t *testing.T) {
 		t.Fatal("Close hung behind a stalled write")
 	}
 }
+
+func TestMergeWriteAfterCloseFails(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c2.Close()
+	conn := newMergeConn(c1, 0, 1<<10, time.Hour)
+	conn.Close()
+	if n, err := conn.Write([]byte("hello")); n != 0 || err == nil {
+		t.Fatalf("Write after Close = %d, %v; want an error", n, err)
+	}
+}

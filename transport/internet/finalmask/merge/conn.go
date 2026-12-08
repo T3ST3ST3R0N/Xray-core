@@ -45,6 +45,9 @@ func (c *mergeConn) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if c.closed {
+		return 0, net.ErrClosed
+	}
 	if c.err != nil {
 		return 0, c.err
 	}
