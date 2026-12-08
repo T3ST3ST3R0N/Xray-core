@@ -218,8 +218,12 @@ func TestUDPSessionEndsWithReturnPath(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Fatal("session outlived the connection carrying its replies")
 		}
-		if h.manager.GetOrCreate(h.client.clientSessionID).link.Load() != nil {
-			t.Fatal("ended session is still stored")
+		deadline := time.Now().Add(time.Second)
+		for h.manager.Get(h.client.clientSessionID) != nil {
+			if time.Now().After(deadline) {
+				t.Fatal("ended session is still stored")
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
 	})
 }
