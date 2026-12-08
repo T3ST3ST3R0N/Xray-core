@@ -171,7 +171,13 @@ func (c *UConn) WebsocketHandshakeContext(ctx context.Context) error {
 		}
 	}
 	if !hasALPNExtension { // Append extension if doesn't exists
-		c.Extensions = append(c.Extensions, &utls.ALPNExtension{AlpnProtocols: ALPN})
+		at := len(c.Extensions)
+		if at > 0 {
+			if _, ok := c.Extensions[at-1].(utls.PreSharedKeyExtension); ok {
+				at-- // pre_shared_key, which session resumption adds, must stay last
+			}
+		}
+		c.Extensions = slices.Insert(c.Extensions, at, utls.TLSExtension(&utls.ALPNExtension{AlpnProtocols: ALPN}))
 	}
 	// Rebuild the client hello and do the handshake
 	if err := c.BuildHandshakeState(); err != nil {
