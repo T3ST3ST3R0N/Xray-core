@@ -382,6 +382,17 @@ func TestFallbackBytesAfterTheWaitCutFallOver(t *testing.T) {
 	}
 }
 
+// A dial that failed because its caller gave up does not reach the fallback outbound.
+func TestCanceledDialSkipsFailedDialFallback(t *testing.T) {
+	sockopt := &SocketConfig{Fallback: &FallbackConfig{FailedDialFallbackDialerProxy: "fb"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cause := stderrors.New("dial failed")
+	if conn, err := dialSystemFallback(ctx, fallbackTestDest, sockopt, nil, cause); conn != nil || err != cause {
+		t.Fatalf("canceled dial fell back: conn=%v err=%v", conn, err)
+	}
+}
+
 // An attempt of a Happy Eyeballs TLS race dials an IP; its fallbacks keep the race's domain.
 func TestRaceAttemptFallbackKeepsTheDomain(t *testing.T) {
 	ip := net.TCPDestination(net.ParseAddress("203.0.113.7"), 443)

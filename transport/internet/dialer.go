@@ -342,7 +342,7 @@ func dialThroughFallbackTag(ctx context.Context, dest net.Destination, tag strin
 // returning the error. With no fallback configured, or on a successful dial, it
 // returns (conn, err) unchanged.
 func dialSystemFallback(ctx context.Context, dest net.Destination, sockopt *SocketConfig, conn net.Conn, err error) (net.Conn, error) {
-	if err == nil || !hasFailedDialFallback(sockopt) || inRaceAttempt(ctx) {
+	if err == nil || !hasFailedDialFallback(sockopt) || inRaceAttempt(ctx) || ctx.Err() != nil {
 		return conn, err
 	}
 	return dialThroughFallbackTag(ctx, dest, sockopt.Fallback.FailedDialFallbackDialerProxy, err)
