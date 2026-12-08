@@ -16,10 +16,13 @@ const defaultFallbackBuffer = 16384 // 16 KiB
 // the race's error and goes straight to the failed-dial fallback.
 type raceFallbackKey struct{}
 
-type raceFallback struct{ cause error }
+type raceFallback struct {
+	cause  error
+	target *net.Destination // the race's own target, domain kept, for the no-response fallback
+}
 
-func withRaceAttempt(ctx context.Context) context.Context {
-	return context.WithValue(ctx, raceFallbackKey{}, raceFallback{})
+func withRaceAttempt(ctx context.Context, target net.Destination) context.Context {
+	return context.WithValue(ctx, raceFallbackKey{}, raceFallback{target: &target})
 }
 
 func withRaceFailure(ctx context.Context, cause error) context.Context {
@@ -30,6 +33,15 @@ func withRaceFailure(ctx context.Context, cause error) context.Context {
 func raceFailure(ctx context.Context) error {
 	rf, _ := ctx.Value(raceFallbackKey{}).(raceFallback)
 	return rf.cause
+}
+
+// fallbackTarget returns the target a fallback must reach: dest, or in an attempt of a
+// Happy Eyeballs TLS race, which dials one IP, the race's own target.
+func fallbackTarget(ctx context.Context, dest net.Destination) net.Destination {
+	if rf, _ := ctx.Value(raceFallbackKey{}).(raceFallback); rf.target != nil {
+		return *rf.target
+	}
+	return dest
 }
 
 // inRaceAttempt reports whether ctx belongs to one attempt of a Happy Eyeballs TLS race.

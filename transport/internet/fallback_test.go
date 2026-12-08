@@ -284,7 +284,7 @@ func TestFallbackCloseDuringTheDialClosesTheFallback(t *testing.T) {
 func TestRaceAttemptsSkipFailedDialFallback(t *testing.T) {
 	sockopt := &SocketConfig{Fallback: &FallbackConfig{FailedDialFallbackDialerProxy: "fb"}}
 	cause := stderrors.New("dial failed")
-	if conn, err := dialSystemFallback(withRaceAttempt(context.Background()), fallbackTestDest, sockopt, nil, cause); conn != nil || err != cause {
+	if conn, err := dialSystemFallback(withRaceAttempt(context.Background(), fallbackTestDest), fallbackTestDest, sockopt, nil, cause); conn != nil || err != cause {
 		t.Fatalf("race attempt fell back: conn=%v err=%v", conn, err)
 	}
 }
@@ -379,5 +379,16 @@ func TestFallbackBytesAfterTheWaitCutFallOver(t *testing.T) {
 	primary.data <- []byte("PRIMARY")
 	if got := <-readDone; got != "FALLBACK" {
 		t.Fatalf("Read = %q, want the fallback's answer", got)
+	}
+}
+
+// An attempt of a Happy Eyeballs TLS race dials an IP; its fallbacks keep the race's domain.
+func TestRaceAttemptFallbackKeepsTheDomain(t *testing.T) {
+	ip := net.TCPDestination(net.ParseAddress("203.0.113.7"), 443)
+	if got := fallbackTarget(withRaceAttempt(context.Background(), fallbackTestDest), ip); got != fallbackTestDest {
+		t.Fatalf("fallback target %v, want %v", got, fallbackTestDest)
+	}
+	if got := fallbackTarget(context.Background(), ip); got != ip {
+		t.Fatalf("fallback target %v, want %v", got, ip)
 	}
 }

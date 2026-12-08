@@ -236,7 +236,7 @@ func DialTCPWithHandshake(ctx context.Context, dest net.Destination, streamSetti
 
 	if ips, port := handshakeRaceIPs(ctx, dest, streamSettings.SocketSettings); ips != nil {
 		// The failed-dial fallback is off for the attempts and applies once, to the whole race.
-		conn, err := raceDial(withRaceAttempt(ctx), ips, streamSettings.SocketSettings, dest.Address.String(), func(ctx context.Context, ip net.IP) (net.Conn, error) {
+		conn, err := raceDial(withRaceAttempt(ctx, dest), ips, streamSettings.SocketSettings, dest.Address.String(), func(ctx context.Context, ip net.IP) (net.Conn, error) {
 			return handshakeTryDial(ctx, net.TCPDestination(net.IPAddress(ip), port), dialTCP, handshake)
 		})
 		if err == nil || ctx.Err() != nil || !hasFailedDialFallback(streamSettings.SocketSettings) {

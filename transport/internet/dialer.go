@@ -250,7 +250,7 @@ func DialSystem(ctx context.Context, dest net.Destination, sockopt *SocketConfig
 
 	// Preserve the target (domain kept) for sockopt.Fallback, before the IP
 	// resolution below overwrites dest.Address; the fallback outbound resolves it.
-	fallbackDest := dest
+	fallbackDest := fallbackTarget(ctx, dest)
 	if cause := raceFailure(ctx); cause != nil {
 		return dialSystemFallback(ctx, fallbackDest, sockopt, nil, cause)
 	}
@@ -307,6 +307,8 @@ func DialSystem(ctx context.Context, dest net.Destination, sockopt *SocketConfig
 // connection relays to dest via that outbound's own protocol/stream settings.
 // Used by freedom's fallback to retry a request through another outbound.
 func DialThroughOutbound(ctx context.Context, dest net.Destination, tag string) (net.Conn, error) {
+	// The fallback outbound's own dials must not inherit a Happy Eyeballs race's marks.
+	ctx = context.WithValue(ctx, raceFallbackKey{}, nil)
 	if obm == nil {
 		return nil, errors.New("there is no outbound manager for fallback")
 	}
