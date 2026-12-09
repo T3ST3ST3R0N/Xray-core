@@ -247,7 +247,9 @@ func TestUDPDestinationResponseIdentity(t *testing.T) {
 }
 
 func TestUDPDestinationContextIsolation(t *testing.T) {
-	s := &ServerUDPSession{User: &protocol.MemoryUser{Email: "user@example.invalid"}}
+	account := &MemoryAccount{}
+	account.Ctx, account.Cancel = context.WithCancel(context.Background())
+	s := &ServerUDPSession{User: &protocol.MemoryUser{Email: "user@example.invalid", Account: account}}
 	defer s.Close()
 	d := new(destinationTestDispatcher)
 	inbound := &session.Inbound{Tag: "in", Source: net.UDPDestination(net.ParseAddress("192.0.2.1"), 12345)}
@@ -280,7 +282,7 @@ func TestUDPDestinationContextIsolation(t *testing.T) {
 		outbound.Tag != "original" || session.OutboundsFromContext(second)[0].Tag != "" || inbound.Tag != "in" || session.InboundFromContext(second).Tag != "in" || inbound.User != nil {
 		t.Fatal("destination mutation leaked to another route or source worker")
 	}
-	s.User.Cancel()
+	account.Cancel()
 	waitDestinationClosed(t, first)
 	waitDestinationClosed(t, second)
 }

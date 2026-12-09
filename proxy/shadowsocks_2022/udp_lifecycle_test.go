@@ -109,7 +109,7 @@ func newLifecycleHarness(t *testing.T, methodName string, multi bool) *lifecycle
 		if err != nil {
 			t.Fatal(err)
 		}
-		users := utils.NewTypedSyncMap[[AESBlockSize]byte, *protocol.MemoryUser]()
+		users := &utils.TypedSyncMap[[AESBlockSize]byte, *protocol.MemoryUser]{}
 		users.Store(DeriveUserPSKHash(key), user)
 		inbound := &MultiUserInbound{method: method, usersByHash: users, udpCodec: codec, policyManager: p}
 		h.multi = inbound

@@ -7,6 +7,7 @@ import (
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
+	c "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
@@ -131,7 +132,13 @@ func (s *ServerUDPSession) EnsureLink(
 
 	// UDP Session might travel across multiple connections
 	// don't bind its lifetime to a parent context
-	sessCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	var sessCtx context.Context
+	var cancel context.CancelFunc
+	if s.User != nil && s.User.Account != nil {
+		sessCtx, cancel = c.ContextWithParents(context.WithoutCancel(ctx), s.User.Account.(*MemoryAccount).Ctx)
+	} else {
+		sessCtx, cancel = context.WithCancel(context.WithoutCancel(ctx))
+	}
 	inbound := session.InboundFromContext(sessCtx)
 	if inbound != nil {
 		newInbound := *inbound
@@ -172,16 +179,6 @@ func (s *ServerUDPSession) EnsureLink(
 		cancel()
 		return nil, errors.New("udp session closed")
 	}
-	if s.User != nil {
-		// Removing the user ends the session the way its idle timeout does.
-		stop := context.AfterFunc(s.User.Context(), func() {
-			timer.SetTimeout(0)
-		})
-		context.AfterFunc(sessCtx, func() {
-			stop()
-		})
-	}
-
 	go handleUDPResponse(s, link, dest, responseEncoder)
 	return link, nil
 }

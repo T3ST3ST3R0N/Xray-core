@@ -89,6 +89,9 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
+          cache-dependency-path: |
+            go.mod
+            .github/workflows/test.yml
       - name: Restore Geodat Cache
         uses: actions/cache/restore@v6
         with:
@@ -100,4 +103,4 @@ jobs:
         run: |
           python3 .github/scripts/test_ensure_geodata.py
           python3 .github/scripts/ensure-geodata.py
-          go test -timeout 1h -v ./...
+          go tool gotestsum --format testname -- -timeout 1h ./...
