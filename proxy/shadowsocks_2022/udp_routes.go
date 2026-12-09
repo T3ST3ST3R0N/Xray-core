@@ -91,8 +91,10 @@ func (s *ServerUDPSession) ensureDestinationRoute(ctx context.Context, conn stat
 		var level uint32
 		if user != nil {
 			level = user.Level
-			stop := context.AfterFunc(user.Context(), cancel)
-			context.AfterFunc(sessCtx, func() { stop() })
+			if a, ok := user.Account.(*MemoryAccount); ok && a.Ctx != nil {
+				stop := context.AfterFunc(a.Ctx, cancel)
+				context.AfterFunc(sessCtx, func() { stop() })
+			}
 		}
 		s.timer.Store(signal.CancelAfterInactivity(sessCtx, cancel, policyManager.ForLevel(level).Timeouts.ConnectionIdle))
 		context.AfterFunc(sessCtx, s.end)

@@ -233,7 +233,7 @@ func testRemoveUser(t *testing.T, c removeUserCase) {
 	if c.network == "udp" {
 		pick = udp.PickPort
 	}
-	serverPort := pickTCPUDPPort(t)
+	serverPort := pickPort(t)
 	if c.udpServer {
 		serverPort = udp.PickPort()
 	}

@@ -1,8 +1,9 @@
 package udp
 
 import (
+	"errors"
 	"fmt"
-	"sync/atomic"
+	stdnet "net"
 
 	"github.com/xtls/xray-core/common/net"
 )
@@ -10,7 +11,6 @@ import (
 type Server struct {
 	Port         net.Port
 	MsgProcessor func(msg []byte) []byte
-	accepting    atomic.Bool
 	conn         *net.UDPConn
 }
 
@@ -27,17 +27,19 @@ func (server *Server) Start() (net.Destination, error) {
 	fmt.Println("UDP server started on port ", server.Port)
 
 	server.conn = conn
-	server.accepting.Store(true)
 	go server.handleConnection(conn)
 	localAddr := conn.LocalAddr().(*net.UDPAddr)
 	return net.UDPDestination(net.IPAddress(localAddr.IP), net.Port(localAddr.Port)), nil
 }
 
 func (server *Server) handleConnection(conn *net.UDPConn) {
-	for server.accepting.Load() {
+	for {
 		buffer := make([]byte, 2*1024)
 		nBytes, addr, err := conn.ReadFromUDP(buffer)
 		if err != nil {
+			if errors.Is(err, stdnet.ErrClosed) {
+				return
+			}
 			fmt.Printf("Failed to read from UDP: %v\n", err)
 			continue
 		}
@@ -50,6 +52,5 @@ func (server *Server) handleConnection(conn *net.UDPConn) {
 }
 
 func (server *Server) Close() error {
-	server.accepting.Store(false)
 	return server.conn.Close()
 }

@@ -145,9 +145,9 @@ const replayableSeconds = 60
 
 func NewUDPSessionManager(timeout time.Duration) *UDPSessionManager {
 	return &UDPSessionManager{
-		sessions: utils.NewTypedSyncMap[uint64, *ServerUDPSession](),
+		sessions: &utils.TypedSyncMap[uint64, *ServerUDPSession]{},
 		timeout:  timeout,
-		ended:    utils.NewTypedSyncMap[uint64, *ServerUDPSession](),
+		ended:    &utils.TypedSyncMap[uint64, *ServerUDPSession]{},
 	}
 }
 

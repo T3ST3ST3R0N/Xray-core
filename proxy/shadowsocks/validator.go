@@ -1,6 +1,7 @@
 package shadowsocks
 
 import (
+	"context"
 	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -33,6 +34,9 @@ func (v *Validator) Add(u *protocol.MemoryUser) error {
 	if !account.Cipher.IsAEAD() && len(v.users) > 0 {
 		return errors.New("The cipher is not support Single-port Multi-user")
 	}
+	if account.Ctx == nil {
+		account.Ctx, account.Cancel = context.WithCancel(context.Background())
+	}
 	v.users = append(v.users, u)
 
 	if !v.behaviorFused {
@@ -58,6 +62,7 @@ func (v *Validator) Del(email string) error {
 	for i, u := range v.users {
 		if strings.EqualFold(u.Email, email) {
 			idx = i
+			u.Account.(*MemoryAccount).Cancel()
 			break
 		}
 	}
@@ -65,7 +70,6 @@ func (v *Validator) Del(email string) error {
 	if idx == -1 {
 		return errors.New("User ", email, " not found.")
 	}
-	v.users[idx].Cancel()
 	ulen := len(v.users)
 
 	v.users[idx] = v.users[ulen-1]

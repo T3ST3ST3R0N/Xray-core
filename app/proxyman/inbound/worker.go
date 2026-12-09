@@ -48,7 +48,8 @@ type tcpWorker struct {
 
 	hub internet.Listener
 
-	ctx context.Context
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 func getTProxyType(s *internet.MemoryStreamConfig) internet.SocketConfig_TProxyMode {
@@ -132,6 +133,11 @@ func (w *tcpWorker) Proxy() proxy.Inbound {
 }
 
 func (w *tcpWorker) Start() error {
+	if w.ctx == nil {
+		w.ctx = context.Background()
+	}
+	w.ctx, w.cancel = context.WithCancel(w.ctx)
+
 	ctx := context.Background()
 
 	if v, ok := w.proxy.(*hysteria_proxy.Server); ok {
@@ -149,6 +155,9 @@ func (w *tcpWorker) Start() error {
 }
 
 func (w *tcpWorker) Close() error {
+	if w.cancel != nil {
+		w.cancel()
+	}
 	var errs []interface{}
 	if w.hub != nil {
 		if err := common.Close(w.hub); err != nil {
@@ -273,7 +282,8 @@ type udpWorker struct {
 	checker    *task.Periodic
 	activeConn map[connID]*udpConn
 
-	ctx context.Context
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 func (w *udpWorker) getConnection(id connID) (*udpConn, bool) {
@@ -410,6 +420,11 @@ func (w *udpWorker) clean() error {
 }
 
 func (w *udpWorker) Start() error {
+	if w.ctx == nil {
+		w.ctx = context.Background()
+	}
+	w.ctx, w.cancel = context.WithCancel(w.ctx)
+
 	w.activeConn = make(map[connID]*udpConn, 16)
 	ctx := context.Background()
 	h, err := udp.ListenUDP(ctx, w.address, w.port, w.stream, udp.HubCapacity(256))
@@ -430,6 +445,10 @@ func (w *udpWorker) Start() error {
 func (w *udpWorker) Close() error {
 	w.Lock()
 	defer w.Unlock()
+
+	if w.cancel != nil {
+		w.cancel()
+	}
 
 	var errs []interface{}
 
@@ -475,7 +494,8 @@ type dsWorker struct {
 
 	hub internet.Listener
 
-	ctx context.Context
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 func (w *dsWorker) callback(conn stat.Connection) {
@@ -520,6 +540,11 @@ func (w *dsWorker) Port() net.Port {
 }
 
 func (w *dsWorker) Start() error {
+	if w.ctx == nil {
+		w.ctx = context.Background()
+	}
+	w.ctx, w.cancel = context.WithCancel(w.ctx)
+
 	ctx := context.Background()
 	hub, err := internet.ListenUnix(ctx, w.address, w.stream, func(conn stat.Connection) {
 		go w.callback(conn)
@@ -532,6 +557,9 @@ func (w *dsWorker) Start() error {
 }
 
 func (w *dsWorker) Close() error {
+	if w.cancel != nil {
+		w.cancel()
+	}
 	var errs []interface{}
 	if w.hub != nil {
 		if err := common.Close(w.hub); err != nil {

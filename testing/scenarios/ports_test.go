@@ -1,30 +1,71 @@
 package scenarios
 
 import (
+	"math/rand/v2"
+	"net"
+	"strconv"
+	"sync"
 	"testing"
 
-	"github.com/xtls/xray-core/common/net"
+	xnet "github.com/xtls/xray-core/common/net"
 )
 
-// Some inbounds bind both transports, even when a case sends only UDP.
-// Probe both together so an unrelated TCP listener cannot occupy a UDP-picked
-// port. As with PickPort, callers must bind promptly after these sockets close.
-func pickTCPUDPPort(t *testing.T) net.Port {
+var (
+	portsMu      sync.Mutex
+	claimedPorts = make(map[int]bool)
+)
+
+func pickPort(t *testing.T) xnet.Port {
 	t.Helper()
-	for range 32 {
-		tcp, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
+	return pickPortRange(t, 1)
+}
+
+// Child processes bind these ports after receiving their config. Keep concurrent
+// scenarios out of each other's ranges, including ports used by both TCP and UDP.
+func pickPortRange(t *testing.T, count int) xnet.Port {
+	t.Helper()
+	portsMu.Lock()
+	defer portsMu.Unlock()
+	// Stay below the usual ephemeral range used by the local echo servers.
+	const low, high = 10000, 30000
+	for range 100 {
+		first := low + rand.IntN(high-low-count+1)
+		available := true
+		for port := first; port < first+count; port++ {
+			if claimedPorts[port] || !portAvailable(port) {
+				available = false
+				break
+			}
 		}
-		port := tcp.Addr().(*net.TCPAddr).Port
-		udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.LocalHostIP.IP(), Port: port})
-		if err == nil {
-			udp.Close()
-			tcp.Close()
-			return net.Port(port)
+		if available {
+			for port := first; port < first+count; port++ {
+				claimedPorts[port] = true
+			}
+			t.Cleanup(func() {
+				portsMu.Lock()
+				defer portsMu.Unlock()
+				for port := first; port < first+count; port++ {
+					delete(claimedPorts, port)
+				}
+			})
+			return xnet.Port(first)
 		}
-		tcp.Close()
 	}
-	t.Fatal("could not find a port available for both TCP and UDP")
+	t.Fatalf("could not find %d available consecutive ports", count)
 	return 0
+}
+
+func portAvailable(port int) bool {
+	addr := "127.0.0.1:" + strconv.Itoa(port)
+	tcp, err := net.Listen("tcp4", addr)
+	if err != nil {
+		return false
+	}
+	defer tcp.Close()
+	udp, err := net.ListenPacket("udp4", addr)
+	if err != nil {
+		return false
+	}
+	udp.Close()
+	return true
 }

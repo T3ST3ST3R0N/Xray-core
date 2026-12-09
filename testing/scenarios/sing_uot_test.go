@@ -56,7 +56,7 @@ func TestSingUoTClient(t *testing.T) {
 				}
 				defer CloseAllServers(servers)
 				waitForPort(t, serverPort)
-				clientPort := pickTCPUDPPort(t)
+				clientPort := pickPort(t)
 				client := runJSON(clientBinary, marshal(obj{
 					"log": obj{"loglevel": "warning"},
 					"inbounds": []obj{{
@@ -110,7 +110,7 @@ func TestSingUoTClient(t *testing.T) {
 			}
 			defer CloseAllServers(servers)
 			waitForPort(t, serverPort)
-			clientPort := pickTCPUDPPort(t)
+			clientPort := pickPort(t)
 			client := runJSON(clientBinary, marshal(obj{
 				"log": obj{"loglevel": "warning"},
 				"inbounds": []obj{{
