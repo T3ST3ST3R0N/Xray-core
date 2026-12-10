@@ -32,6 +32,7 @@ func TestRealityAuthenticatedAfterIdle(t *testing.T) {
 	}).GetREALITYConfig()
 	const timeout = 250 * time.Millisecond
 	config.ClientHelloTimeout = timeout
+	config.TargetHandshakeTimeout = timeout
 	config.FallbackHalfCloseTimeout = timeout
 	config.FallbackIdleTimeout = timeout
 	cacheKey := config.Dest + " " + name + " 2"

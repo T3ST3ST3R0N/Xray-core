@@ -603,6 +603,7 @@ type Config struct {
 	Mldsa65Key *mldsa.PrivateKey
 
 	ClientHelloTimeout       time.Duration // Defaults to 30 seconds.
+	TargetHandshakeTimeout   time.Duration // Defaults to 30 seconds after authentication.
 	FallbackIdleTimeout      time.Duration // Defaults to 5 minutes.
 	FallbackHalfCloseTimeout time.Duration // Defaults to 10 seconds.
 
@@ -1065,6 +1066,7 @@ func (c *Config) Clone() *Config {
 		LimitFallbackDownload: c.LimitFallbackDownload,
 
 		ClientHelloTimeout:       c.ClientHelloTimeout,
+		TargetHandshakeTimeout:   c.TargetHandshakeTimeout,
 		FallbackIdleTimeout:      c.FallbackIdleTimeout,
 		FallbackHalfCloseTimeout: c.FallbackHalfCloseTimeout,
 		// [REALITY] SECTION END

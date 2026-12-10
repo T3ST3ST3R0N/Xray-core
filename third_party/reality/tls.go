@@ -223,9 +223,13 @@ func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
 
 	copying := false
 	var fallback *fallbackForwarding
+	var targetTimer *time.Timer
 	// Both handshake workers select the forwarding path under mutex.
 	startFallback := func() {
 		if fallback == nil {
+			if targetTimer != nil {
+				targetTimer.Stop()
+			}
 			fallback = newFallback(underlying, target, config)
 		}
 	}
@@ -309,6 +313,7 @@ func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
 					(config.MaxTimeDiff == 0 || time.Since(hs.c.ClientTime).Abs() <= config.MaxTimeDiff) &&
 					(config.ShortIds[hs.c.ClientShortId]) {
 					hs.c.conn = conn
+					targetTimer = time.AfterFunc(timeoutOr(config.TargetHandshakeTimeout, 30*time.Second), func() { target.Close() })
 				}
 				break
 			}
@@ -410,6 +415,7 @@ func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
 				s2cSaved = s2cSaved[handshakeLen:]
 				handshakeLen = 0
 			}
+			targetTimer.Stop()
 			start := time.Now()
 			err = hs.handshake()
 			if config.Show {
@@ -503,6 +509,9 @@ func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
 	}()
 
 	waitGroup.Wait()
+	if targetTimer != nil {
+		targetTimer.Stop()
+	}
 	if fallback != nil {
 		fallback.stop()
 	}
