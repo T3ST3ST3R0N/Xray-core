@@ -178,21 +178,14 @@ func (b *bind) makeReceive(c net.PacketConn, udp *net.UDPConn, rc stats.Counter,
 }
 
 // makeReceiveBatch reads up to len(bufs) datagrams per call. wireguard-go calls
-// each ReceiveFunc from a single goroutine, so msgs is not shared.
+// each ReceiveFunc from a single goroutine.
 func (b *bind) makeReceiveBatch(bc batchConn, rc stats.Counter, ch chan struct{}) conn.ReceiveFunc {
-	msgs := make([]ipv6.Message, conn.IdealBatchSize)
-	for i := range msgs {
-		msgs[i].Buffers = make(net.Buffers, 1)
-	}
+	read := newBatchRead(b.raw, bc)
+	var addrs [conn.IdealBatchSize]netip.AddrPort
+	var last *conn.StdNetEndpoint
 	return func(bufs [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
-		count := min(len(bufs), len(msgs))
-		for i := 0; i < count; i++ {
-			msgs[i].Buffers[0] = bufs[i]
-			msgs[i].N = 0
-			msgs[i].Addr = nil
-		}
 		for {
-			n, err := bc.ReadBatch(msgs[:count], 0)
+			n, err := read(bufs, sizes, addrs[:])
 			if err != nil {
 				if b.readFailed(err, ch) {
 					return 0, net.ErrClosed
@@ -201,15 +194,17 @@ func (b *bind) makeReceiveBatch(bc batchConn, rc stats.Counter, ch chan struct{}
 			}
 			var total int64
 			for i := 0; i < n; i++ {
-				m := &msgs[i]
-				if m.N > 3 {
+				if sizes[i] > 3 {
 					bufs[i][1] = 0
 					bufs[i][2] = 0
 					bufs[i][3] = 0
 				}
-				sizes[i] = m.N
-				eps[i] = &conn.StdNetEndpoint{AddrPort: m.Addr.(*net.UDPAddr).AddrPort()}
-				total += int64(m.N)
+				// Endpoints can outlive this call in the peer receive queue.
+				if last == nil || last.AddrPort != addrs[i] {
+					last = &conn.StdNetEndpoint{AddrPort: addrs[i]}
+				}
+				eps[i] = last
+				total += int64(sizes[i])
 			}
 			if rc != nil {
 				rc.Add(total)
