@@ -21,6 +21,9 @@ func portableBatchRead(bc batchConn) batchRead {
 			msgs[i].Buffers[0] = bufs[i]
 		}
 		n, err := bc.ReadBatch(msgs[:count], 0)
+		for i := range count {
+			msgs[i].Buffers[0] = nil
+		}
 		if err == nil {
 			for i := range n {
 				sizes[i] = msgs[i].N
