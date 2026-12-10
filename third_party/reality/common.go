@@ -602,9 +602,9 @@ type Config struct {
 
 	Mldsa65Key *mldsa.PrivateKey
 
-	ClientHelloTimeout       time.Duration // Defaults to 30 seconds.
+	ClientHelloTimeout       time.Duration // Defaults to 10 minutes.
 	TargetHandshakeTimeout   time.Duration // Defaults to 30 seconds after authentication.
-	FallbackIdleTimeout      time.Duration // Defaults to 5 minutes.
+	FallbackIdleTimeout      time.Duration // Defaults to 30 minutes.
 	FallbackHalfCloseTimeout time.Duration // Defaults to 10 seconds.
 
 	LimitFallbackUpload   LimitFallback

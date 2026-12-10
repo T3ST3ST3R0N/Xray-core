@@ -178,7 +178,7 @@ func Value(vals ...byte) (value int) {
 // if you don't use REALITY's listener, e.g., Xray-core's RAW transport.
 func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
 	// Set a read deadline only on expiry to preserve deadlines owned by the caller.
-	helloTimer := time.AfterFunc(timeoutOr(config.ClientHelloTimeout, 30*time.Second), func() {
+	helloTimer := time.AfterFunc(timeoutOr(config.ClientHelloTimeout, 10*time.Minute), func() {
 		conn.SetReadDeadline(time.Now())
 	})
 	defer helloTimer.Stop()

@@ -8,6 +8,8 @@ import (
 	"time"
 )
 
+const defaultFallbackIdleTimeout = 30 * time.Minute
+
 func timeoutOr(d, fallback time.Duration) time.Duration {
 	if d > 0 {
 		return d
@@ -35,7 +37,7 @@ func newFallback(client CloseWriteConn, target net.Conn, config *Config) *fallba
 	}
 	f.readIdle = tcpIdleTime(client, target)
 	f.mu.Lock()
-	f.timer = time.AfterFunc(timeoutOr(config.FallbackIdleTimeout, 5*time.Minute), f.checkTimeout)
+	f.timer = time.AfterFunc(timeoutOr(config.FallbackIdleTimeout, defaultFallbackIdleTimeout), f.checkTimeout)
 	f.mu.Unlock()
 	return f
 }
@@ -55,7 +57,7 @@ func (f *fallbackForwarding) checkTimeout() {
 			idle = time.Since(f.start) - time.Duration(f.lastRead.Load())
 		}
 		if idle >= 0 {
-			remaining = timeoutOr(f.config.FallbackIdleTimeout, 5*time.Minute) - idle
+			remaining = timeoutOr(f.config.FallbackIdleTimeout, defaultFallbackIdleTimeout) - idle
 		}
 	}
 	if remaining > 0 {
