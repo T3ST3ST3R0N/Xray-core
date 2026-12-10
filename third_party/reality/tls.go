@@ -151,10 +151,12 @@ func NewRatelimitedConn(conn net.Conn, limit *LimitFallback) net.Conn {
 	}
 }
 
+const size = 17 * 1024
+
 var (
-	size  = 17 * 1024
-	empty = make([]byte, size)
-	types = [7]string{
+	targetBuffers = sync.Pool{New: func() any { return new([size]byte) }}
+	empty         = make([]byte, size)
+	types         = [7]string{
 		"Server Hello",
 		"Change Cipher Spec",
 		"Encrypted Extensions",
@@ -176,7 +178,7 @@ func Value(vals ...byte) (value int) {
 // if you don't use REALITY's listener, e.g., Xray-core's RAW transport.
 func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
 	// Set a read deadline only on expiry to preserve deadlines owned by the caller.
-	helloTimer := time.AfterFunc(timeoutOr(config.ClientHelloTimeout, 30*time.Second), func() {
+	helloTimer := time.AfterFunc(timeoutOr(config.ClientHelloTimeout, 10*time.Minute), func() {
 		conn.SetReadDeadline(time.Now())
 	})
 	defer helloTimer.Stop()
@@ -221,9 +223,13 @@ func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
 
 	copying := false
 	var fallback *fallbackForwarding
+	var targetTimer *time.Timer
 	// Both handshake workers select the forwarding path under mutex.
 	startFallback := func() {
 		if fallback == nil {
+			if targetTimer != nil {
+				targetTimer.Stop()
+			}
 			fallback = newFallback(underlying, target, config)
 		}
 	}
@@ -307,6 +313,7 @@ func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
 					(config.MaxTimeDiff == 0 || time.Since(hs.c.ClientTime).Abs() <= config.MaxTimeDiff) &&
 					(config.ShortIds[hs.c.ClientShortId]) {
 					hs.c.conn = conn
+					targetTimer = time.AfterFunc(timeoutOr(config.TargetHandshakeTimeout, 30*time.Second), func() { target.Close() })
 				}
 				break
 			}
@@ -329,15 +336,18 @@ func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
 	}()
 
 	go func() {
-		s2cSaved := make([]byte, 0, size)
-		buf := make([]byte, size)
+		saved := targetBuffers.Get().(*[size]byte)
+		s2cSaved := saved[:0]
+		buf := targetBuffers.Get().(*[size]byte)
 		handshakeLen := 0
 	f:
 		for {
 			runtime.Gosched()
-			n, err := target.Read(buf)
+			n, err := target.Read(buf[:])
 			if n == 0 {
 				if err != nil {
+					targetBuffers.Put(saved)
+					targetBuffers.Put(buf)
 					conn.Close()
 					waitGroup.Done()
 					return
@@ -405,6 +415,7 @@ func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
 				s2cSaved = s2cSaved[handshakeLen:]
 				handshakeLen = 0
 			}
+			targetTimer.Stop()
 			start := time.Now()
 			err = hs.handshake()
 			if config.Show {
@@ -413,11 +424,12 @@ func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
 			if err != nil {
 				break
 			}
-			go func() { // TODO: Probe some time-outs in advance.
-				if handshakeLen-len(s2cSaved) > 0 {
-					io.ReadFull(target, buf[:handshakeLen-len(s2cSaved)])
+			go func(buf *[size]byte, remaining int) { // TODO: Probe some time-outs in advance.
+				defer targetBuffers.Put(buf)
+				if remaining > 0 {
+					io.ReadFull(target, buf[:remaining])
 				}
-				if n, err := target.Read(buf); !hs.c.isHandshakeComplete.Load() {
+				if n, err := target.Read(buf[:]); !hs.c.isHandshakeComplete.Load() {
 					if err != nil {
 						conn.Close()
 					}
@@ -425,7 +437,8 @@ func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
 						fmt.Printf("REALITY remoteAddr: %v\ttime.Since(start): %v\tn: %v\terr: %v\n", remoteAddr, time.Since(start), n, err)
 					}
 				}
-			}()
+			}(buf, handshakeLen-len(s2cSaved))
+			buf = nil // The target probe owns the read buffer.
 			err = hs.readClientFinished()
 			if config.Show {
 				fmt.Printf("REALITY remoteAddr: %v\ths.readClientFinished() err: %v\n", remoteAddr, err)
@@ -473,7 +486,11 @@ func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
 		if hs.c.out.handshakeLen[0] == 0 {
 			startFallback()
 		}
+		hs.c.out.handshakeBuf = nil
 		mutex.Unlock()
+		if buf != nil {
+			targetBuffers.Put(buf)
+		}
 		if hs.c.out.handshakeLen[0] == 0 { // if the target sent an incorrect Server Hello, or before that
 			if hs.c.conn == conn { // if we processed the Client Hello successfully but the target did not
 				waitGroup.Add(1)
@@ -483,12 +500,18 @@ func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
 				}()
 			}
 			conn.Write(s2cSaved)
+			targetBuffers.Put(saved)
 			fallback.copy(underlying, target, &config.LimitFallbackDownload)
+		} else {
+			targetBuffers.Put(saved)
 		}
 		waitGroup.Done()
 	}()
 
 	waitGroup.Wait()
+	if targetTimer != nil {
+		targetTimer.Stop()
+	}
 	if fallback != nil {
 		fallback.stop()
 	}

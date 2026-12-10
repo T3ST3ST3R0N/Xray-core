@@ -37,6 +37,7 @@ type netTun struct {
 	stack  xtun.Stack
 	events chan tun.Event
 	// packets are what the stack has sent and Read has not taken yet
+	pending   *buf.Buffer // owned by the TUN reader
 	packets   chan *buf.Buffer
 	closed    chan struct{}
 	closeOnce sync.Once
@@ -89,24 +90,28 @@ func (tun *netTun) Events() <-chan tun.Event {
 }
 
 func (tun *netTun) Read(buf [][]byte, sizes []int, offset int) (int, error) {
-	select {
-	case packet := <-tun.packets:
-		sizes[0] = copy(buf[0][offset:], packet.Bytes())
-		packet.Release()
-		// Take the packets already queued too, so the bind can send them in one batch.
-		for n := 1; n < len(buf); n++ {
-			select {
-			case packet := <-tun.packets:
-				sizes[n] = copy(buf[n][offset:], packet.Bytes())
-				packet.Release()
-			default:
-				return n, nil
-			}
+	packet := tun.pending
+	tun.pending = nil
+	if packet == nil {
+		select {
+		case packet = <-tun.packets:
+		case <-tun.closed:
+			return 0, os.ErrClosed
 		}
-		return len(buf), nil
-	case <-tun.closed:
-		return 0, os.ErrClosed
 	}
+	sizes[0] = copy(buf[0][offset:], packet.Bytes())
+	packet.Release()
+	// Take the packets already queued too, so the bind can send them in one batch.
+	for n := 1; n < len(buf); n++ {
+		select {
+		case packet := <-tun.packets:
+			sizes[n] = copy(buf[n][offset:], packet.Bytes())
+			packet.Release()
+		default:
+			return n, nil
+		}
+	}
+	return len(buf), nil
 }
 
 func (tun *netTun) Write(buf [][]byte, offset int) (int, error) {

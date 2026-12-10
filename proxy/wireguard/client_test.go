@@ -49,7 +49,7 @@ type untagged struct{ outbound.Handler }
 
 func (untagged) Tag() string { return "" }
 
-func testKey(t *testing.T) (priv, pub string) {
+func testKey(t testing.TB) (priv, pub string) {
 	var k [32]byte
 	if _, err := rand.Read(k[:]); err != nil {
 		t.Fatal(err)

@@ -410,56 +410,33 @@ func (w *VisionWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 
 // IsCompleteRecord Is complete tls data record
 func IsCompleteRecord(buffer buf.MultiBuffer) bool {
-	b := make([]byte, buffer.Len())
-	if buffer.Copy(b) != int(buffer.Len()) {
-		panic("impossible bytes allocation")
-	}
-	var headerLen int = 5
-	var recordLen int
-
-	totalLen := len(b)
-	i := 0
-	for i < totalLen {
-		// record header: 0x17 0x3 0x3 + 2 bytes length
-		if headerLen > 0 {
-			data := b[i]
-			i++
-			switch headerLen {
-			case 5:
-				if data != 0x17 {
-					return false
-				}
-			case 4:
-				if data != 0x03 {
-					return false
-				}
-			case 3:
-				if data != 0x03 {
-					return false
-				}
-			case 2:
-				recordLen = int(data) << 8
-			case 1:
-				recordLen = recordLen | int(data)
+	var header [5]byte
+	var used, remaining int
+	for _, part := range buffer {
+		data := part.Bytes()
+		for len(data) > 0 {
+			if remaining > 0 {
+				n := min(remaining, len(data))
+				data = data[n:]
+				remaining -= n
+				continue
 			}
-			headerLen--
-		} else if recordLen > 0 {
-			remaining := totalLen - i
-			if remaining < recordLen {
-				return false
-			} else {
-				i += recordLen
-				recordLen = 0
-				headerLen = 5
+			n := copy(header[used:], data)
+			data = data[n:]
+			used += n
+			if used == len(header) {
+				if header[0] != 0x17 || header[1] != 3 || header[2] != 3 {
+					return false
+				}
+				remaining = int(header[3])<<8 | int(header[4])
+				if remaining == 0 {
+					return false
+				}
+				used = 0
 			}
-		} else {
-			return false
 		}
 	}
-	if headerLen == 5 && recordLen == 0 {
-		return true
-	}
-	return false
+	return used == 0 && remaining == 0
 }
 
 // ReshapeMultiBuffer prepare multi buffer for padding structure (max 21 bytes)
