@@ -280,8 +280,8 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 		}
 	}
 
-	first := buf.FromBytes(make([]byte, buf.Size))
-	first.Clear()
+	first := buf.New()
+	defer func() { first.Release() }()
 	firstLen, errR := first.ReadFrom(connection)
 	if errR != nil {
 		return errR
@@ -501,6 +501,7 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 				return nil
 			}
 
+			first = nil // The fallback reader owns the buffered payload.
 			if err := task.Run(ctx, task.OnSuccess(postRequest, task.Close(serverWriter)), task.OnSuccess(getResponse, task.Close(writer))); err != nil {
 				common.Interrupt(serverReader)
 				common.Interrupt(serverWriter)
@@ -618,6 +619,7 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 	clientWriter := encoding.EncodeBodyAddons(bufferWriter, request, requestAddons, trafficState, false, ctx, connection, nil)
 	bufferWriter.SetFlushNext()
 	link := &transport.Link{Reader: clientReader, Writer: clientWriter}
+	first = nil // The link reader owns any remaining payload.
 
 	if request.Command == protocol.RequestCommandRvs {
 		r, err := h.GetReverse(account)
