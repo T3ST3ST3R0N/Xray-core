@@ -106,6 +106,8 @@ type RatelimitedConn struct {
 	net.Conn
 	After  int64
 	Bucket *ratelimit.Bucket
+	cancel <-chan struct{}
+	timer  *time.Timer
 }
 
 func (c *RatelimitedConn) Read(b []byte) (int, error) {
@@ -113,8 +115,20 @@ func (c *RatelimitedConn) Read(b []byte) (int, error) {
 	if n != 0 {
 		if c.After > 0 {
 			c.After -= int64(n)
-		} else {
+		} else if c.cancel == nil {
 			c.Bucket.Wait(int64(n))
+		} else if wait := c.Bucket.Take(int64(n)); wait > 0 {
+			if c.timer == nil {
+				c.timer = time.NewTimer(wait)
+			} else {
+				c.timer.Reset(wait)
+			}
+			select {
+			case <-c.timer.C:
+			case <-c.cancel:
+				c.timer.Stop()
+				return 0, os.ErrDeadlineExceeded
+			}
 		}
 	}
 	return n, err
@@ -161,6 +175,11 @@ func Value(vals ...byte) (value int) {
 // You MUST call `DetectPostHandshakeRecordsLens(config)` in advance manually
 // if you don't use REALITY's listener, e.g., Xray-core's RAW transport.
 func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
+	// Set a read deadline only on expiry to preserve deadlines owned by the caller.
+	helloTimer := time.AfterFunc(timeoutOr(config.ClientHelloTimeout, 30*time.Second), func() {
+		conn.SetReadDeadline(time.Now())
+	})
+	defer helloTimer.Stop()
 	remoteAddr := conn.RemoteAddr().String()
 	if config.Show {
 		fmt.Printf("REALITY remoteAddr: %v\n", remoteAddr)
@@ -201,6 +220,13 @@ func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
 	}
 
 	copying := false
+	var fallback *fallbackForwarding
+	// Both handshake workers select the forwarding path under mutex.
+	startFallback := func() {
+		if fallback == nil {
+			fallback = newFallback(underlying, target, config)
+		}
+	}
 
 	waitGroup := new(sync.WaitGroup)
 	waitGroup.Add(2)
@@ -209,6 +235,13 @@ func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
 		for {
 			mutex.Lock()
 			hs.clientHello, _, err = hs.c.readClientHello(context.Background()) // TODO: Change some rules in this function.
+			if !helloTimer.Stop() {
+				mutex.Unlock()
+				target.Close()
+				conn.Close()
+				waitGroup.Done()
+				return
+			}
 			if copying || err != nil || hs.c.vers != VersionTLS13 || !config.ServerNames[hs.clientHello.serverName] {
 				break
 			}
@@ -282,22 +315,15 @@ func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
 			}
 			break
 		}
+		if hs.c.conn != conn {
+			startFallback()
+		}
 		mutex.Unlock()
 		if hs.c.conn != conn {
 			if config.Show && hs.clientHello != nil {
 				fmt.Printf("REALITY remoteAddr: %v\tforwarded SNI: %v\n", remoteAddr, hs.clientHello.serverName)
 			}
-			_, err := io.Copy(target, NewRatelimitedConn(underlying, &config.LimitFallbackUpload))
-			// close target writer when received FIN (err==nil)
-			if err == nil {
-				targetWriterCloser, ok := target.(CloseWriteConn)
-				if ok {
-					targetWriterCloser.CloseWrite()
-				}
-			} else {
-				// Close target when encountering RST (or any other errors)
-				target.Close()
-			}
+			fallback.copy(target, underlying, &config.LimitFallbackUpload)
 		}
 		waitGroup.Done()
 	}()
@@ -444,26 +470,28 @@ func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
 			hs.c.isHandshakeComplete.Store(true)
 			break
 		}
+		if hs.c.out.handshakeLen[0] == 0 {
+			startFallback()
+		}
 		mutex.Unlock()
 		if hs.c.out.handshakeLen[0] == 0 { // if the target sent an incorrect Server Hello, or before that
 			if hs.c.conn == conn { // if we processed the Client Hello successfully but the target did not
 				waitGroup.Add(1)
 				go func() {
-					io.Copy(target, NewRatelimitedConn(underlying, &config.LimitFallbackUpload))
+					fallback.copy(target, underlying, &config.LimitFallbackUpload)
 					waitGroup.Done()
 				}()
 			}
 			conn.Write(s2cSaved)
-			io.Copy(underlying, NewRatelimitedConn(target, &config.LimitFallbackDownload))
-			// Here is bidirectional direct forwarding:
-			// client ---underlying--- server ---target--- dest
-			// Call `underlying.CloseWrite()` once `io.Copy()` returned
-			underlying.CloseWrite()
+			fallback.copy(underlying, target, &config.LimitFallbackDownload)
 		}
 		waitGroup.Done()
 	}()
 
 	waitGroup.Wait()
+	if fallback != nil {
+		fallback.stop()
+	}
 	target.Close()
 	if config.Show {
 		fmt.Printf("REALITY remoteAddr: %v\ths.c.isHandshakeComplete.Load(): %v\n", remoteAddr, hs.c.isHandshakeComplete.Load())

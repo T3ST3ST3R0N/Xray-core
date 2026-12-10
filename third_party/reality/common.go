@@ -602,6 +602,10 @@ type Config struct {
 
 	Mldsa65Key *mldsa.PrivateKey
 
+	ClientHelloTimeout       time.Duration // Defaults to 30 seconds.
+	FallbackIdleTimeout      time.Duration // Defaults to 5 minutes.
+	FallbackHalfCloseTimeout time.Duration // Defaults to 10 seconds.
+
 	LimitFallbackUpload   LimitFallback
 	LimitFallbackDownload LimitFallback
 	// [REALITY] SECTION END
@@ -1059,6 +1063,10 @@ func (c *Config) Clone() *Config {
 		Mldsa65Key:            c.Mldsa65Key,
 		LimitFallbackUpload:   c.LimitFallbackUpload,
 		LimitFallbackDownload: c.LimitFallbackDownload,
+
+		ClientHelloTimeout:       c.ClientHelloTimeout,
+		FallbackIdleTimeout:      c.FallbackIdleTimeout,
+		FallbackHalfCloseTimeout: c.FallbackHalfCloseTimeout,
 		// [REALITY] SECTION END
 		Rand:                                c.Rand,
 		Time:                                c.Time,
