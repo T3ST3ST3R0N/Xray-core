@@ -80,7 +80,7 @@ func createKernelTun(localAddresses, dnsServers []netip.Addr, mtu int, name stri
 	if n == "" {
 		n = CalculateInterfaceName("wg")
 	}
-	wgt, err := tun.CreateTUN(n, mtu)
+	wgt, err := openKernelTUN(n, mtu)
 	if err != nil {
 		return nil, nil, errors.New("failed to create TUN ", n).Base(err)
 	}
