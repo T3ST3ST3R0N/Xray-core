@@ -135,6 +135,7 @@ func (p *pipe) writeMultiBufferInternal(mb buf.MultiBuffer) error {
 
 	if p.data == nil {
 		p.data = mb
+		p.readSignal.Signal()
 	} else {
 		p.data, _ = buf.MergeMulti(p.data, mb)
 	}
@@ -149,7 +150,6 @@ func (p *pipe) WriteMultiBuffer(mb buf.MultiBuffer) error {
 	for {
 		err := p.writeMultiBufferInternal(mb)
 		if err == nil {
-			p.readSignal.Signal()
 			return nil
 		}
 
