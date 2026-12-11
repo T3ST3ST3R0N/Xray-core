@@ -3,8 +3,8 @@ package wireguard
 import (
 	"os"
 
+	"github.com/xtls/xray-core/third_party/wireguard/tun"
 	"golang.org/x/sys/unix"
-	"golang.zx2c4.com/wireguard/tun"
 )
 
 func openKernelTUN(name string, mtu int) (tun.Device, error) {

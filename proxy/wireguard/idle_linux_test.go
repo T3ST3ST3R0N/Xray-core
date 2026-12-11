@@ -2,7 +2,6 @@ package wireguard
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -41,11 +40,26 @@ func idleUsage(b *testing.B) (rss, heap, inuse, goroutines int64) {
 
 func BenchmarkIdleOutbounds50(b *testing.B) {
 	for range b.N {
-		benchmarkIdleOutbounds(b)
+		benchmarkIdleOutbounds(b, false)
 	}
 }
 
-func benchmarkIdleOutbounds(b *testing.B) {
+// Run in a fresh network namespace with loopback up and CAP_NET_ADMIN.
+func BenchmarkIdleKernelOutbounds50(b *testing.B) {
+	if supported, err := KernelTunSupported(); !supported || err != nil {
+		b.Fatal("kernel TUN requires CAP_NET_ADMIN")
+	}
+	for range b.N {
+		benchmarkIdleOutbounds(b, true)
+	}
+}
+
+func benchmarkIdleOutbounds(b *testing.B, kernel bool) {
+	peerAddr := netip.MustParseAddr("10.77.0.1")
+	if kernel {
+		peerAddr = netip.MustParseAddr("fd77::1")
+	}
+
 	coreInstance, err := core.New(&core.Config{App: []*serial.TypedMessage{serial.ToTypedMessage(&dnsapp.Config{})}})
 	if err != nil {
 		b.Fatal(err)
@@ -56,7 +70,7 @@ func benchmarkIdleOutbounds(b *testing.B) {
 	ctx = session.ContextWithFullHandler(ctx, untagged{})
 
 	accepted := make(chan net.Conn, 1)
-	tdev, _, err := CreateNetTUN([]netip.Addr{netip.MustParseAddr("10.77.0.1")}, nil, 1420, benchmarkTCPHandler{accepted})
+	tdev, _, err := CreateNetTUN([]netip.Addr{peerAddr}, nil, 1420, benchmarkTCPHandler{accepted})
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -75,15 +89,16 @@ func benchmarkIdleOutbounds(b *testing.B) {
 	}
 	endpoint := socket.LocalAddr().String()
 	rss0, heap0, inuse0, g0 := idleUsage(b)
+	addr := peerAddr
 	for i := range 50 {
 		priv, pub := testKey(b)
-		addr := fmt.Sprintf("10.77.0.%d", i+2)
-		if err := peer.IpcSet("public_key=" + pub + "\nallowed_ip=" + addr + "/32\n"); err != nil {
+		addr = addr.Next()
+		if err := peer.IpcSet("public_key=" + pub + "\nallowed_ip=" + netip.PrefixFrom(addr, addr.BitLen()).String() + "\n"); err != nil {
 			b.Fatal(err)
 		}
 		h, err := NewClient(ctx, &DeviceConfig{
-			IsClient: true, NoKernelTun: true, Mtu: 1420, SecretKey: priv, Endpoint: []string{addr},
-			Peers: []*PeerConfig{{PublicKey: public, Endpoint: endpoint, AllowedIps: []string{"10.77.0.1/32"}}},
+			IsClient: true, NoKernelTun: !kernel, Mtu: 1420, SecretKey: priv, Endpoint: []string{addr.String()},
+			Peers: []*PeerConfig{{PublicKey: public, Endpoint: endpoint, AllowedIps: []string{netip.PrefixFrom(peerAddr, peerAddr.BitLen()).String()}}},
 		})
 		if err != nil {
 			b.Fatal(err)
@@ -93,7 +108,7 @@ func benchmarkIdleOutbounds(b *testing.B) {
 			b.Fatal(err)
 		}
 		dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		c, err := h.tnet.DialContextTCPAddrPort(dialCtx, netip.MustParseAddrPort("10.77.0.1:12345"))
+		c, err := h.tnet.DialContextTCPAddrPort(dialCtx, netip.AddrPortFrom(peerAddr, 12345))
 		cancel()
 		if err != nil {
 			b.Fatal(err)

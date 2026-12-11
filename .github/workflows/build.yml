@@ -48,6 +48,7 @@ jobs:
         run: |
           mkdir dist
           BUILD="${TAG#*-}-$(git rev-parse --short HEAD)"
+          # Go uses main/default.pgo for ./main when a CPU profile is present.
           for arch in amd64 arm64 armv7l; do
             goarch="$arch"
             if [ "$arch" = armv7l ]; then

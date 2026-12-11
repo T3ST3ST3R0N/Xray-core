@@ -57,6 +57,7 @@ type bind struct {
 	gso          bool // batch takes UDP_SEGMENT
 	udp          *net.UDPConn
 	raw          syscall.RawConn
+	readPending  func() bool
 	readCounter  stats.Counter
 	writeCounter stats.Counter
 	msgsPool     sync.Pool
@@ -180,11 +181,17 @@ func (b *bind) makeReceive(c net.PacketConn, udp *net.UDPConn, rc stats.Counter,
 // makeReceiveBatch reads up to len(bufs) datagrams per call. wireguard-go calls
 // each ReceiveFunc from a single goroutine.
 func (b *bind) makeReceiveBatch(bc batchConn, rc stats.Counter, ch chan struct{}) conn.ReceiveFunc {
-	read := newBatchRead(b.raw, bc)
+	read, pending := newBatchRead(b.raw, bc)
+	b.readPending = pending
 	var addrs [conn.IdealBatchSize]netip.AddrPort
 	var last *conn.StdNetEndpoint
 	return func(bufs [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
 		for {
+			select {
+			case <-ch:
+				return 0, net.ErrClosed
+			default:
+			}
 			n, err := read(bufs, sizes, addrs[:])
 			if err != nil {
 				if b.readFailed(err, ch) {
@@ -224,6 +231,7 @@ func (b *bind) Close() error {
 		b.batch = nil
 		b.udp = nil
 		b.raw = nil
+		b.readPending = nil
 		b.gso = false
 	}
 	return nil

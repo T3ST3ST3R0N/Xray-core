@@ -252,6 +252,8 @@ func (tun *kernelTun) Close() (err error) {
 	return goerrors.Join(errs...)
 }
 
+func (tun *kernelTun) CanCoalesceWrites() bool { return tun.BatchSize() > 1 }
+
 func (tun *kernelTun) DialContextTCPAddrPort(ctx context.Context, addr netip.AddrPort) (net.Conn, error) {
 	return tun.dialer.DialContext(ctx, "tcp", addr.String())
 }

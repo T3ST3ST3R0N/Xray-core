@@ -4,6 +4,7 @@ package buf
 
 import (
 	"io"
+	"runtime"
 	"sync/atomic"
 	"syscall"
 
@@ -26,9 +27,11 @@ func (s *allocStrategy) Adjust(n uint32) {
 		s.current = n
 	}
 
-	if s.current > 8 {
-		s.current = 8
+	limit := uint32(8)
+	if runtime.GOOS == "linux" {
+		limit = 32
 	}
+	s.current = min(s.current, limit)
 
 	if s.current == 0 {
 		s.current = 1

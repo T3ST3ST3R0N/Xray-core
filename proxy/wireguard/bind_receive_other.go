@@ -4,6 +4,6 @@ package wireguard
 
 import "syscall"
 
-func newBatchRead(_ syscall.RawConn, bc batchConn) batchRead {
-	return portableBatchRead(bc)
+func newBatchRead(_ syscall.RawConn, bc batchConn) (batchRead, func() bool) {
+	return portableBatchRead(bc), nil
 }

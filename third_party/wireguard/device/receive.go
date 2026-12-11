@@ -420,11 +420,16 @@ func (peer *Peer) RoutineSequentialReceiver(maxBatchSize int) {
 
 	bufs := make([][]byte, 0, maxBatchSize)
 
-	for elemsContainer := range peer.queue.inbound.c {
-		if elemsContainer == nil {
-			return
+	batcher, ok := device.tun.device.(interface{ CanCoalesceWrites() bool })
+	coalesce := ok && batcher.CanCoalesceWrites() && maxBatchSize > 1
+	var held []*QueueInboundElementsContainer
+	queue := peer.queue.inbound.c
+	elemsContainer := <-queue
+	locked := false
+	for elemsContainer != nil {
+		if !locked {
+			elemsContainer.Lock()
 		}
-		elemsContainer.Lock()
 		validTailPacket := -1
 		dataPacketReceived := false
 		rxBytesLen := uint64(0)
@@ -504,17 +509,49 @@ func (peer *Peer) RoutineSequentialReceiver(maxBatchSize int) {
 		if dataPacketReceived {
 			peer.timersDataReceived()
 		}
+		var next *QueueInboundElementsContainer
+		taken := false
+		locked = false
+		// Only extend the TUN write with a container that has already been decrypted.
+		if coalesce && len(bufs) > 0 && len(bufs) < maxBatchSize && len(held) < maxBatchSize {
+			select {
+			case next = <-queue:
+				taken = true
+				if next != nil && next.TryLock() {
+					locked = true
+					if len(bufs)+len(next.elems) <= maxBatchSize {
+						held = append(held, elemsContainer)
+						elemsContainer = next
+						continue
+					}
+				}
+			default:
+			}
+		}
 		if len(bufs) > 0 {
 			_, err := device.tun.device.Write(bufs, MessageTransportOffsetContent)
 			if err != nil && !device.isClosed() {
 				device.log.Errorf("Failed to write packets to TUN device: %v", err)
 			}
 		}
-		for _, elem := range elemsContainer.elems {
-			device.PutMessageBuffer(elem.buffer)
-			device.PutInboundElement(elem)
+		for _, c := range held {
+			device.releaseInboundContainer(c)
 		}
+		clear(held)
+		held = held[:0]
+		device.releaseInboundContainer(elemsContainer)
 		bufs = bufs[:0]
-		device.PutInboundElementsContainer(elemsContainer)
+		if !taken {
+			next = <-queue
+		}
+		elemsContainer = next
 	}
+}
+
+func (device *Device) releaseInboundContainer(c *QueueInboundElementsContainer) {
+	for _, elem := range c.elems {
+		device.PutMessageBuffer(elem.buffer)
+		device.PutInboundElement(elem)
+	}
+	device.PutInboundElementsContainer(c)
 }

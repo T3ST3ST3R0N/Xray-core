@@ -26,6 +26,7 @@ import (
 	"github.com/xtls/xray-core/features/dns"
 	"github.com/xtls/xray-core/features/policy"
 	"github.com/xtls/xray-core/features/stats"
+	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/third_party/wireguard/device"
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
@@ -247,6 +248,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 		ctx = newCtx
 	}
 
+	var kernelTCP *net.TCPConn
 	var reader buf.Reader
 	var writer buf.Writer
 
@@ -265,7 +267,12 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 			return errors.New("failed to create TCP connection").Base(err)
 		}
 		defer conn.Close()
-		reader = buf.NewReader(conn)
+		if tcp, ok := conn.(*net.TCPConn); ok && proxy.SpliceEnabled() {
+			kernelTCP = tcp
+			ob.CanSpliceCopy = 1
+		} else {
+			reader = buf.NewReader(conn)
+		}
 		writer = buf.NewWriter(conn)
 	case net.Network_UDP:
 		conn, err := h.tnet.Dial("udp", ob.Target.NetAddr())
@@ -290,6 +297,14 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 
 	responseFunc := func() error {
 		defer timer.SetTimeout(sessionPolicy.Timeouts.UplinkOnly)
+		if kernelTCP != nil {
+			var client net.Conn
+			var inTimer *signal.ActivityTimer
+			if inbound := session.InboundFromContext(ctx); inbound != nil {
+				client, inTimer = inbound.Conn, inbound.Timer
+			}
+			return proxy.CopyRawConnIfExist(ctx, kernelTCP, client, link.Writer, timer, inTimer)
+		}
 		return buf.Copy(reader, link.Writer, buf.UpdateActivity(timer))
 	}
 
