@@ -26,7 +26,15 @@ func waitReadable(raw syscall.RawConn) func() {
 func (b *bind) ReadWaiter() func() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return waitReadable(b.raw)
+	wait := waitReadable(b.raw)
+	if pending := b.readPending; pending != nil {
+		return func() {
+			if !pending() {
+				wait()
+			}
+		}
+	}
+	return wait
 }
 
 func (t *kernelTun) ReadWaiter() func() {
