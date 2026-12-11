@@ -54,6 +54,7 @@ type QueueOutboundElement struct {
 
 type QueueOutboundElementsContainer struct {
 	sync.Mutex
+	nonce [chacha20poly1305.NonceSize]byte
 	elems []*QueueOutboundElement
 }
 
@@ -372,7 +373,11 @@ top:
 			// add to parallel and sequential queue
 			if peer.isRunning.Load() {
 				peer.queue.outbound.c <- elemsContainer
-				peer.device.queue.encryption.c <- elemsContainer
+				if len(elemsContainer.elems) <= inlineCryptoBatchSize {
+					elemsContainer.encrypt()
+				} else {
+					peer.device.queue.encryption.c <- elemsContainer
+				}
 			} else {
 				for _, elem := range elemsContainer.elems {
 					peer.device.PutMessageBuffer(elem.buffer)
@@ -426,38 +431,40 @@ func calculatePaddingSize(packetSize, mtu int) int {
  * Obs. One instance per core
  */
 func runEncryption(queue *outboundQueue) {
-	var paddingZeros [PaddingMultiple]byte
-	var nonce [chacha20poly1305.NonceSize]byte
-
 	for elemsContainer := range queue.c {
-		for _, elem := range elemsContainer.elems {
-			// populate header fields
-			header := elem.buffer[:MessageTransportHeaderSize]
-
-			fieldType := header[0:4]
-			fieldReceiver := header[4:8]
-			fieldNonce := header[8:16]
-
-			binary.LittleEndian.PutUint32(fieldType, MessageTransportType)
-			binary.LittleEndian.PutUint32(fieldReceiver, elem.keypair.remoteIndex)
-			binary.LittleEndian.PutUint64(fieldNonce, elem.nonce)
-
-			// pad content to multiple of 16
-			paddingSize := calculatePaddingSize(len(elem.packet), int(elem.peer.device.tun.mtu.Load()))
-			elem.packet = append(elem.packet, paddingZeros[:paddingSize]...)
-
-			// encrypt content and release to consumer
-
-			binary.LittleEndian.PutUint64(nonce[4:], elem.nonce)
-			elem.packet = elem.keypair.send.Seal(
-				header,
-				nonce[:],
-				elem.packet,
-				nil,
-			)
-		}
-		elemsContainer.Unlock()
+		elemsContainer.encrypt()
 	}
+}
+
+func (elemsContainer *QueueOutboundElementsContainer) encrypt() {
+	var paddingZeros [PaddingMultiple]byte
+	for _, elem := range elemsContainer.elems {
+		// populate header fields
+		header := elem.buffer[:MessageTransportHeaderSize]
+
+		fieldType := header[0:4]
+		fieldReceiver := header[4:8]
+		fieldNonce := header[8:16]
+
+		binary.LittleEndian.PutUint32(fieldType, MessageTransportType)
+		binary.LittleEndian.PutUint32(fieldReceiver, elem.keypair.remoteIndex)
+		binary.LittleEndian.PutUint64(fieldNonce, elem.nonce)
+
+		// pad content to multiple of 16
+		paddingSize := calculatePaddingSize(len(elem.packet), int(elem.peer.device.tun.mtu.Load()))
+		elem.packet = append(elem.packet, paddingZeros[:paddingSize]...)
+
+		// encrypt content and release to consumer
+
+		binary.LittleEndian.PutUint64(elemsContainer.nonce[4:], elem.nonce)
+		elem.packet = elem.keypair.send.Seal(
+			header,
+			elemsContainer.nonce[:],
+			elem.packet,
+			nil,
+		)
+	}
+	elemsContainer.Unlock()
 }
 
 func (peer *Peer) RoutineSequentialSender(maxBatchSize int) {

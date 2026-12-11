@@ -35,6 +35,7 @@ type QueueInboundElement struct {
 
 type QueueInboundElementsContainer struct {
 	sync.Mutex
+	nonce [chacha20poly1305.NonceSize]byte
 	elems []*QueueInboundElement
 }
 
@@ -210,7 +211,11 @@ func (device *Device) RoutineReceiveIncoming(maxBatchSize int, recv conn.Receive
 		for peer, elemsContainer := range elemsByPeer {
 			if peer.isRunning.Load() {
 				peer.queue.inbound.c <- elemsContainer
-				device.queue.decryption.c <- elemsContainer
+				if len(elemsContainer.elems) <= inlineCryptoBatchSize {
+					elemsContainer.decrypt()
+				} else {
+					device.queue.decryption.c <- elemsContainer
+				}
 			} else {
 				for _, elem := range elemsContainer.elems {
 					device.PutMessageBuffer(elem.buffer)
@@ -224,31 +229,33 @@ func (device *Device) RoutineReceiveIncoming(maxBatchSize int, recv conn.Receive
 }
 
 func runDecryption(queue *inboundQueue) {
-	var nonce [chacha20poly1305.NonceSize]byte
-
 	for elemsContainer := range queue.c {
-		for _, elem := range elemsContainer.elems {
-			// split message into fields
-			counter := elem.packet[MessageTransportOffsetCounter:MessageTransportOffsetContent]
-			content := elem.packet[MessageTransportOffsetContent:]
-
-			// decrypt and release to consumer
-			var err error
-			elem.counter = binary.LittleEndian.Uint64(counter)
-			// copy counter to nonce
-			binary.LittleEndian.PutUint64(nonce[0x4:0xc], elem.counter)
-			elem.packet, err = elem.keypair.receive.Open(
-				content[:0],
-				nonce[:],
-				content,
-				nil,
-			)
-			if err != nil {
-				elem.packet = nil
-			}
-		}
-		elemsContainer.Unlock()
+		elemsContainer.decrypt()
 	}
+}
+
+func (elemsContainer *QueueInboundElementsContainer) decrypt() {
+	for _, elem := range elemsContainer.elems {
+		// split message into fields
+		counter := elem.packet[MessageTransportOffsetCounter:MessageTransportOffsetContent]
+		content := elem.packet[MessageTransportOffsetContent:]
+
+		// decrypt and release to consumer
+		var err error
+		elem.counter = binary.LittleEndian.Uint64(counter)
+		// copy counter to nonce
+		binary.LittleEndian.PutUint64(elemsContainer.nonce[0x4:0xc], elem.counter)
+		elem.packet, err = elem.keypair.receive.Open(
+			content[:0],
+			elemsContainer.nonce[:],
+			content,
+			nil,
+		)
+		if err != nil {
+			elem.packet = nil
+		}
+	}
+	elemsContainer.Unlock()
 }
 
 /* Handles incoming packets related to handshake
