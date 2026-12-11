@@ -39,3 +39,6 @@ func releaseCryptoQueues() {
 		cryptoQueues.decrypt = nil
 	}
 }
+
+// Small batches stay on the producer after taking their place in the peer queue.
+const inlineCryptoBatchSize = 4
