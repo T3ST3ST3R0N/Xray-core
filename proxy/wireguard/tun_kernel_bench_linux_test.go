@@ -45,7 +45,8 @@ func BenchmarkKernelWireGuardTCP(b *testing.B) {
 	select {
 	case server := <-accepted:
 		defer server.Close()
-		benchmarkTCPStream(b, client, server)
+		b.Run("uplink", func(b *testing.B) { benchmarkTCPStream(b, client, server) })
+		b.Run("downlink", func(b *testing.B) { benchmarkTCPStream(b, server, client) })
 	case <-ctx.Done():
 		b.Fatal(ctx.Err())
 	}

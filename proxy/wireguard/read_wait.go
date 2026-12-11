@@ -15,3 +15,8 @@ func (tun *netTun) ReadWaiter() func() {
 		}
 	}
 }
+
+func (b *blockup) CanCoalesceWrites() bool {
+	t, ok := b.Device.(interface{ CanCoalesceWrites() bool })
+	return ok && t.CanCoalesceWrites()
+}
