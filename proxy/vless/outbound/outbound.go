@@ -63,6 +63,53 @@ type ConnExpire struct {
 	Expire time.Time
 }
 
+// The server closes connections that send no request within its handshake policy (60s by default).
+const preConnLifetime = 45 * time.Second
+
+// takePreConn returns a ready pre-connection, or nil if the caller has to dial.
+// shortcut: idle pre-connections aren't refreshed, so the first requests after a quiet spell dial normally.
+func (h *Handler) takePreConn(dialer internet.Dialer) stat.Connection {
+	if h.testpre == 0 {
+		return nil
+	}
+	h.initpre.Do(func() {
+		h.preConns = make(chan *ConnExpire)
+		for range h.testpre { // TODO: randomize
+			go func() {
+				ctx := xctx.ContextWithID(h.ctx, session.NewID())
+				for ctx.Err() == nil {
+					conn, err := dialer.Dial(ctx, h.server.Destination)
+					if err != nil {
+						errors.LogWarningInner(ctx, err, "pre-connect failed")
+						time.Sleep(time.Second)
+						continue
+					}
+					// Round(0) compares by wall clock: the monotonic one stops while the device sleeps.
+					expire := time.Now().Round(0).Add(preConnLifetime)
+					select {
+					case <-ctx.Done():
+						conn.Close()
+						return
+					case h.preConns <- &ConnExpire{Conn: conn, Expire: expire}:
+					}
+					time.Sleep(time.Millisecond * 200) // TODO: customize & randomize
+				}
+			}()
+		}
+	})
+	for {
+		select {
+		case c := <-h.preConns:
+			if time.Now().Before(c.Expire) {
+				return c.Conn
+			}
+			c.Conn.Close()
+		default:
+			return nil
+		}
+	}
+}
+
 // New creates a new VLess outbound handler.
 func New(ctx context.Context, config *Config) (*Handler, error) {
 	if config.Vnext == nil {
@@ -189,7 +236,6 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 	ob.Name = "vless"
 
 	rec := h.server
-	var conn stat.Connection
 
 	account := rec.User.Account.(*vless.MemoryAccount)
 
@@ -198,46 +244,7 @@ func (h *Handler) process(ctx context.Context, link *transport.Link, dialer inte
 		return nil, nil, errors.New("XTLS rejected UDP/443 traffic")
 	}
 
-	if h.testpre > 0 {
-		h.initpre.Do(func() {
-			h.preConns = make(chan *ConnExpire)
-			for range h.testpre { // TODO: randomize
-				go func() {
-					ctx := xctx.ContextWithID(h.ctx, session.NewID())
-					for ctx.Err() == nil {
-						conn, err := dialer.Dial(ctx, rec.Destination)
-						if err != nil {
-							errors.LogWarningInner(ctx, err, "pre-connect failed")
-							continue
-						}
-						select {
-						case <-ctx.Done():
-							conn.Close()
-							return
-						case h.preConns <- &ConnExpire{Conn: conn, Expire: time.Now().Add(time.Minute * 2)}:
-						}
-						time.Sleep(time.Millisecond * 200) // TODO: customize & randomize
-					}
-				}()
-			}
-		})
-		for {
-			var connTime *ConnExpire
-			select {
-			case <-ctx.Done():
-				return nil, nil, ctx.Err()
-			case <-h.ctx.Done():
-				return nil, nil, h.ctx.Err()
-			case connTime = <-h.preConns:
-			}
-			if time.Now().Before(connTime.Expire) {
-				conn = connTime.Conn
-				break
-			}
-			connTime.Conn.Close()
-		}
-	}
-
+	conn := h.takePreConn(dialer)
 	if conn == nil {
 		if err := retry.ExponentialBackoff(5, 200).On(func() error {
 			var err error
