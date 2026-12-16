@@ -371,7 +371,7 @@ func WriteTCPRequest(w io.Writer, method *CipherMethod, pskList [][]byte, dest n
 	payloadLen := len(payload)
 	var paddingLen int
 	if payloadLen < MaxPaddingLength {
-		paddingLen = mrand.IntN(MaxPaddingLength) + 1
+		paddingLen = mrand.IntN(MaxPaddingLength-payloadLen) + 1
 	}
 	addrPortLen := AddrPortLength(dest)
 	varHeaderLen := addrPortLen + 2 + paddingLen + payloadLen

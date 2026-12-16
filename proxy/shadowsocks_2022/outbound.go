@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"io"
+	"time"
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -29,6 +30,7 @@ type Outbound struct {
 	server        net.Destination
 	method        *CipherMethod
 	pskList       [][]byte
+	payloadWait   time.Duration
 	finalPSK      []byte
 	udpCodec      *UDPClientCodec
 	policyManager policy.Manager
@@ -64,6 +66,7 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Outbound, error) {
 		},
 		method:        method,
 		pskList:       pskList,
+		payloadWait:   firstPayloadWait(ctx),
 		finalPSK:      finalPSK,
 		udpCodec:      udpCodec,
 		policyManager: v.GetFeature(policy.ManagerType()).(policy.Manager),
@@ -134,7 +137,7 @@ func (o *Outbound) Process(ctx context.Context, link *transport.Link, dialer int
 			var firstBuf *buf.Buffer
 			var remainingMB buf.MultiBuffer
 			if timeoutReader, ok := link.Reader.(buf.TimeoutReader); ok {
-				if mb, err := timeoutReader.ReadMultiBufferTimeout(0); err == nil && !mb.IsEmpty() {
+				if mb, err := timeoutReader.ReadMultiBufferTimeout(o.payloadWait); err == nil && !mb.IsEmpty() {
 					remainingMB, firstBuf = buf.SplitFirst(mb)
 					initialPayload = firstBuf.Bytes()
 				}
