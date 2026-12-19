@@ -127,6 +127,9 @@ func (w *StreamWriter) Write(p []byte) (int, error) {
 // WriteMultiBuffer consumes mb, including on write failure.
 func (w *StreamWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 	defer buf.ReleaseMulti(mb)
+	if len(mb) > 1 {
+		return w.writeBatch(mb)
+	}
 	for _, b := range mb {
 		p := b.Bytes()
 		for len(p) > 0 {
