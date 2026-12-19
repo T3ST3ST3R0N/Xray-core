@@ -292,7 +292,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 
 	requestFunc := func() error {
 		defer timer.SetTimeout(sessionPolicy.Timeouts.DownlinkOnly)
-		return buf.Copy(link.Reader, writer, buf.UpdateActivity(timer))
+		return copyGathered(link.Reader, writer, buf.UpdateActivity(timer))
 	}
 
 	responseFunc := func() error {
