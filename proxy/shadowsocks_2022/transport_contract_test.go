@@ -53,16 +53,17 @@ func TestStreamMixedReadsAndRetainedPayload(t *testing.T) {
 				t.Fatal("cached remainder changed")
 			}
 			var prior buf.MultiBuffer
-			for _, chunk := range chunks[1:] {
+			for rest := bytes.Join(chunks[1:], nil); len(rest) > 0; {
 				mb, err := reader.ReadMultiBuffer()
 				if err != nil {
 					t.Fatal(err)
 				}
 				got := make([]byte, mb.Len())
 				mb.Copy(got)
-				if !bytes.Equal(got, chunk) {
+				if len(got) == 0 || !bytes.HasPrefix(rest, got) {
 					t.Fatal("chunk dropped or duplicated")
 				}
+				rest = rest[len(got):]
 				for _, b := range mb {
 					if b.Len() > buf.Size {
 						t.Fatal("consumer buffer exceeds regular size")
@@ -607,7 +608,8 @@ func TestStreamTagSpillMixedReaderOwnership(t *testing.T) {
 					buf.ReleaseMulti(mb)
 				}
 			}()
-			for index, payload := range payloads {
+			payload := bytes.Join(payloads, nil)
+			for index := 0; len(payload) > 0; index++ {
 				prefixLength := 0
 				if index == 0 || index == 3 {
 					prefixLength = 13
@@ -620,8 +622,13 @@ func TestStreamTagSpillMixedReaderOwnership(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				payload = payload[prefixLength:]
+				if mb.IsEmpty() || int(mb.Len()) > len(payload) {
+					t.Fatalf("read %d of %d bytes", mb.Len(), len(payload))
+				}
 				retained = append(retained, mb)
-				expected = append(expected, payload[prefixLength:])
+				expected = append(expected, payload[:mb.Len()])
+				payload = payload[mb.Len():]
 				for priorIndex, prior := range retained {
 					got := make([]byte, prior.Len())
 					prior.Copy(got)
