@@ -9,6 +9,9 @@ func (b *blockup) ReadWaiter() func() {
 
 func (tun *netTun) ReadWaiter() func() {
 	return func() {
+		if tun.pending != nil {
+			return // the last batch was full before the segment was
+		}
 		select {
 		case tun.pending = <-tun.packets:
 		case <-tun.closed:

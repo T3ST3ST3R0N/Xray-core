@@ -20,7 +20,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xtls/xray-core/common/buf"
+	"github.com/xtls/xray-core/common/bytespool"
 	xnet "github.com/xtls/xray-core/common/net"
 	xtun "github.com/xtls/xray-core/proxy/tun"
 	"golang.zx2c4.com/wireguard/tun"
@@ -37,8 +37,8 @@ type netTun struct {
 	stack  xtun.Stack
 	events chan tun.Event
 	// packets are what the stack has sent and Read has not taken yet
-	pending   *buf.Buffer // owned by the TUN reader
-	packets   chan *buf.Buffer
+	pending   *netTunPackets // owned by the TUN reader
+	packets   chan *netTunPackets
 	closed    chan struct{}
 	closeOnce sync.Once
 	mtu       int
@@ -50,7 +50,7 @@ type netTun struct {
 func CreateNetTUN(localAddresses, dnsServers []netip.Addr, mtu int, handler xtun.ConnectionHandler) (tun.Device, *Net, error) {
 	dev := &netTun{
 		events:  make(chan tun.Event, 10),
-		packets: make(chan *buf.Buffer, netTunQueue),
+		packets: make(chan *netTunPackets, netTunQueue),
 		closed:  make(chan struct{}),
 		mtu:     mtu,
 	}
@@ -89,31 +89,6 @@ func (tun *netTun) Events() <-chan tun.Event {
 	return tun.events
 }
 
-func (tun *netTun) Read(buf [][]byte, sizes []int, offset int) (int, error) {
-	packet := tun.pending
-	tun.pending = nil
-	if packet == nil {
-		select {
-		case packet = <-tun.packets:
-		case <-tun.closed:
-			return 0, os.ErrClosed
-		}
-	}
-	sizes[0] = copy(buf[0][offset:], packet.Bytes())
-	packet.Release()
-	// Take the packets already queued too, so the bind can send them in one batch.
-	for n := 1; n < len(buf); n++ {
-		select {
-		case packet := <-tun.packets:
-			sizes[n] = copy(buf[n][offset:], packet.Bytes())
-			packet.Release()
-		default:
-			return n, nil
-		}
-	}
-	return len(buf), nil
-}
-
 func (tun *netTun) Write(buf [][]byte, offset int) (int, error) {
 	for _, buf := range buf {
 		tun.stack.Input(buf[offset:])
@@ -125,14 +100,14 @@ func (tun *netTun) Write(buf [][]byte, offset int) (int, error) {
 // for Read. The stack does not wait for the one who reads the device, unless that one is far behind: it answers
 // what it is written inside Write, and whoever writes would wait with it and lose what comes meanwhile
 func (tun *netTun) WritePacket(header, payload []byte) error {
-	packet := buf.NewWithSize(int32(len(header) + len(payload)))
-	packet.Write(header)
-	packet.Write(payload)
+	size := len(header) + len(payload)
+	packet := bytespool.Alloc(int32(size))
+	copy(packet[copy(packet, header):], payload)
 	select {
-	case tun.packets <- packet:
+	case tun.packets <- &netTunPackets{b: packet, end: size, size: size}:
 		return nil
 	case <-tun.closed:
-		packet.Release()
+		bytespool.Free(packet)
 		return os.ErrClosed
 	}
 }
