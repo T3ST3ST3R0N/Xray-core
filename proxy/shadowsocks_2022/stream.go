@@ -14,7 +14,6 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/antireplay"
 	"github.com/xtls/xray-core/common/buf"
-	"github.com/xtls/xray-core/common/bytespool"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
@@ -145,7 +144,7 @@ func (w *StreamWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 }
 
 type StreamReader struct {
-	reader io.Reader
+	reader *aheadReader
 	cipher cipher.AEAD
 	nonce  [StreamNonceSize]byte
 	lenBuf [2 + AEADTagSize]byte
@@ -156,7 +155,7 @@ type StreamReader struct {
 
 func NewStreamReader(r io.Reader, c cipher.AEAD) *StreamReader {
 	return &StreamReader{
-		reader: r,
+		reader: &aheadReader{Reader: r},
 		cipher: c,
 	}
 }
@@ -166,6 +165,10 @@ func (r *StreamReader) Nonce() []byte {
 }
 
 func (r *StreamReader) readLength() (int, error) {
+	if length, err := r.reader.length, r.reader.err; length > 0 || err != nil {
+		r.reader.length = 0
+		return length, err
+	}
 	if _, err := io.ReadFull(r.reader, r.lenBuf[:]); err != nil {
 		return 0, err
 	}
@@ -224,56 +227,11 @@ func (r *StreamReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
 		mb := buf.MergeBytes(nil, r.buffer[r.offset:r.offset+r.cached])
 		r.cached = 0
 		r.offset = 0
+		r.buffer = nil
 		return mb, nil
 	}
 
-	length, err := r.readLength()
-	if err != nil {
-		return nil, err
-	}
-	size := length + AEADTagSize
-	if size <= buf.Size {
-		b := buf.NewWithSize(int32(size))
-		if _, err := b.ReadFullFrom(r.reader, int32(size)); err != nil {
-			b.Release()
-			return nil, err
-		}
-		ciphertext := b.Bytes()
-		if _, err := r.cipher.Open(ciphertext[:0], r.nonce[:], ciphertext, nil); err != nil {
-			b.Release()
-			return nil, errors.New("failed to decrypt chunk payload").Base(err)
-		}
-		IncreaseNonce(r.nonce[:])
-		b.Resize(0, int32(length))
-		return buf.MultiBuffer{b}, nil
-	}
-
-	if cap(r.buffer) < size {
-		r.buffer = make([]byte, size)
-	}
-	if length <= buf.Size {
-		// Keep an 8K plaintext buffer when the tag spills past the 8K pool:
-		// ciphertext scratch is reusable, but returned plaintext is caller-owned.
-		if _, err := io.ReadFull(r.reader, r.buffer[:size]); err != nil {
-			return nil, err
-		}
-		output := bytespool.Alloc(buf.Size)[:buf.Size:buf.Size]
-		plain, err := r.cipher.Open(output[:0], r.nonce[:], r.buffer[:size], nil)
-		if err != nil {
-			bytespool.Free(output)
-			return nil, errors.New("failed to decrypt chunk payload").Base(err)
-		}
-		IncreaseNonce(r.nonce[:])
-		return buf.MultiBuffer{buf.NewExisted(plain)}, nil
-	}
-
-	// Chained Vision writers reshape into regular buffers (ReshapeMultiBuffer),
-	// so large peer chunks retain scratch and split rather than transfer a
-	// single oversized buffer. The wire limit remains MaxPacketSize (65535).
-	if err := r.readPayload(r.buffer[:size]); err != nil {
-		return nil, err
-	}
-	return buf.MergeBytes(nil, r.buffer[:length]), nil
+	return r.readArrived()
 }
 
 type ClientRequestHeader struct {
