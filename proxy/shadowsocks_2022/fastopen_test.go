@@ -8,16 +8,22 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/proxyman/outbound"
+	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
+	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
+	"github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/proxy"
 	. "github.com/xtls/xray-core/proxy/shadowsocks_2022"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
-	"github.com/xtls/xray-core/transport/pipe"
+	"google.golang.org/protobuf/proto"
 )
 
 type pipeDialer struct {
@@ -53,17 +59,25 @@ func TestFastOpenFirstWrite(t *testing.T) {
 		{"off", 0, bytes.Repeat([]byte{1}, 517), 0, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			ctx := session.ContextWithOutbounds(newTestContext(), []*session.Outbound{{Target: net.TCPDestination(net.DomainAddress("example.com"), 443)}})
-			ctx = session.ContextWithStreamSettings(ctx, &internet.MemoryStreamConfig{SocketSettings: &internet.SocketConfig{Tfo: test.tfo}})
-			client, err := NewClient(ctx, &ClientConfig{Address: net.NewIPOrDomain(net.LocalHostIP), Port: 1, Method: MethodAES128GCM, Key: key})
-			common.Must(err)
+			var client *Outbound
+			var parent *outbound.Handler
+			common.Must2(outbound.NewHandler(newTestContext(t), &core.OutboundHandlerConfig{}, new(policy.Instance), new(stats.Instance), func(ctx context.Context, _ *serial.TypedMessage) (proxy.Outbound, proto.Message, error) {
+				parent = outbound.FromContext(ctx)
+				parent.StreamSettings.SocketSettings = &internet.SocketConfig{Tfo: test.tfo}
+				var err error
+				client, err = NewClient(ctx, &ClientConfig{Address: net.NewIPOrDomain(net.LocalHostIP), Port: 1, Method: MethodAES128GCM, Key: key})
+				return client, nil, err
+			}))
+			// Not derived from the handler's context, whose Done channel is outside the synctest bubble.
+			ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{Target: net.TCPDestination(net.DomainAddress("example.com"), 443)}})
 
 			for range 50 { // the padding is random
 				synctest.Test(t, func(t *testing.T) {
 					conn, server := gonet.Pipe()
 					uplink, app := pipe.New(pipe.WithoutSizeLimit())
 					_, downlink := pipe.New(pipe.WithoutSizeLimit())
-					go client.Process(ctx, &transport.Link{Reader: &buf.TimeoutWrapperReader{Reader: uplink}, Writer: downlink}, pipeDialer{conn: conn})
+					parent.Transport = pipeDialer{conn: conn}
+					go client.Process(ctx, &buf.Link{Reader: &buf.TimeoutWrapperReader{Reader: uplink}, Writer: downlink})
 					go func() {
 						time.Sleep(payloadDelay)
 						app.WriteMultiBuffer(buf.MergeBytes(nil, test.payload))

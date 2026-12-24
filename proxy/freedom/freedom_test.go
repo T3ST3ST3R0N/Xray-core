@@ -10,7 +10,6 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/transport"
 )
 
 func TestUnconditionalBlockFastPath(t *testing.T) {
@@ -29,12 +28,12 @@ func TestUnconditionalBlockFastPath(t *testing.T) {
 				Target: net.Destination{Network: network, Address: net.DomainAddress("blocked.invalid"), Port: 443},
 			}})
 			var output bytes.Buffer
-			link := &transport.Link{
+			link := &buf.Link{
 				Reader: buf.NewReader(bytes.NewReader(nil)),
 				Writer: &buf.BufferToBytesWriter{Writer: &output},
 			}
 			// An unconditional block must finish without touching the dialer or resolving the domain.
-			if err := h.Process(ctx, link, nil); err != nil {
+			if err := h.Process(ctx, link); err != nil {
 				t.Fatal(err)
 			}
 			if output.String() != reply {

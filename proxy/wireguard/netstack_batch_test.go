@@ -9,7 +9,7 @@ import (
 // Read takes what is already queued in one call, up to len(bufs) and at offset,
 // as the WireGuard device sends a read in one batch, and it does not wait for more.
 func TestNetTUNReadBatch(t *testing.T) {
-	dev, _, err := CreateNetTUN([]netip.Addr{netip.MustParseAddr("10.66.0.2")}, nil, 1420, nil)
+	dev, _, err := CreateNetTUN(t.Context(), []netip.Addr{netip.MustParseAddr("10.66.0.2")}, nil, 1420, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

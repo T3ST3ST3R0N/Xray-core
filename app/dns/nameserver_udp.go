@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	dns_feature "github.com/xtls/xray-core/app/dns/types"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -16,11 +18,7 @@ import (
 	"github.com/xtls/xray-core/common/protocol/dns"
 	udp_proto "github.com/xtls/xray-core/common/protocol/udp"
 	"github.com/xtls/xray-core/common/task"
-	dns_feature "github.com/xtls/xray-core/features/dns"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
-	"github.com/xtls/xray-core/transport/internet/udp"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
@@ -30,7 +28,7 @@ type ClassicNameServer struct {
 	cacheController *CacheController
 	address         *net.Destination
 	requests        map[uint16]*udpDnsRequest
-	udpServer       *udp.Dispatcher
+	udpServer       *routing.UDPDispatcher
 	requestsCleanup *task.Periodic
 	reqID           uint32
 	clientIP        net.IP
@@ -58,10 +56,15 @@ func NewClassicNameServer(address net.Destination, dispatcher routing.Dispatcher
 		Interval: time.Minute,
 		Execute:  s.RequestsCleanup,
 	}
-	s.udpServer = udp.NewDispatcher(dispatcher, s.HandleResponse)
+	s.udpServer = routing.NewUDPDispatcher(dispatcher, s.HandleResponse)
 
 	errors.LogInfo(context.Background(), "DNS: created UDP client initialized for ", address.NetAddr())
 	return s
+}
+
+// Close implements common.Closable.
+func (s *ClassicNameServer) Close() error {
+	return errors.Combine(s.udpServer.Close(), s.requestsCleanup.Close(), s.cacheController.Close())
 }
 
 // NewUDPNameServer creates a UDP DNS client from a URL.
@@ -90,12 +93,12 @@ type localUDPDispatcher struct {
 	routing.Dispatcher
 }
 
-func (*localUDPDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
+func (*localUDPDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 	conn, err := internet.DialSystem(ctx, dest, nil)
 	if err != nil {
 		return nil, err
 	}
-	return &transport.Link{
+	return &buf.Link{
 		Reader: &struct {
 			buf.Reader
 			io.Closer

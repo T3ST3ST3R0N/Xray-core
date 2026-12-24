@@ -3,7 +3,7 @@ package dns
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
+	gotls "crypto/tls"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,19 +11,20 @@ import (
 	"time"
 
 	utls "github.com/refraction-networking/utls"
+	dns_feature "github.com/xtls/xray-core/app/dns/types"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/crypto"
 	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/common/http2"
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
 	"github.com/xtls/xray-core/common/protocol/dns"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/utils"
-	dns_feature "github.com/xtls/xray-core/features/dns"
-	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/transport/internet"
-	"golang.org/x/net/http2"
+	"github.com/xtls/xray-core/transport/internet/tls"
 )
 
 // DoHNameServer implemented DNS over HTTPS (RFC8484) Wire Format,
@@ -32,10 +33,15 @@ import (
 type DoHNameServer struct {
 	cacheController *CacheController
 	httpClient      *http.Client
-	dialContext     func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error)
-	oneConn         bool
+	oneConn         bool // the "+one" modes
 	dohURL          string
 	clientIP        net.IP
+}
+
+// Close implements common.Closable.
+func (s *DoHNameServer) Close() error {
+	s.httpClient.CloseIdleConnections()
+	return s.cacheController.Close()
 }
 
 // NewDoHNameServer creates DOH/DOHL client object for remote/local resolving.
@@ -51,69 +57,70 @@ func NewDoHNameServer(url *url.URL, dispatcher routing.Dispatcher, h2c bool, dis
 		dohURL:          url.String(),
 		clientIP:        clientIP,
 	}
-	s.dialContext = func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
-		dest, err := net.ParseDestination(network + ":" + addr)
-		if err != nil {
-			return nil, err
-		}
-		var conn net.Conn
-		if dispatcher != nil {
-			dnsCtx := toDnsContext(ctx, s.dohURL)
-			if h2c {
-				dnsCtx = session.ContextWithMitmAlpn11(dnsCtx, false) // for insurance
-				dnsCtx = session.ContextWithMitmServerName(dnsCtx, url.Hostname())
-			}
-			link, err := dispatcher.Dispatch(dnsCtx, dest)
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			default:
-			}
-			if err != nil {
-				return nil, err
-			}
-			cc := common.ChainedClosable{}
-			if cw, ok := link.Writer.(common.Closable); ok {
-				cc = append(cc, cw)
-			}
-			if cr, ok := link.Reader.(common.Closable); ok {
-				cc = append(cc, cr)
-			}
-			conn = cnc.NewConnection(
-				cnc.ConnectionInputMulti(link.Writer),
-				cnc.ConnectionOutputMulti(link.Reader),
-				cnc.ConnectionOnClose(cc),
-			)
-		} else {
-			log.Record(&log.AccessMessage{
-				From:   "DNS",
-				To:     s.dohURL,
-				Status: log.AccessAccepted,
-				Detour: "local",
-			})
-			conn, err = internet.DialSystem(ctx, dest, nil)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if !h2c {
-			fingerprint := utls.HelloChrome_Auto
-			if s.oneConn {
-				fingerprint = utls.HelloChrome_120 // smaller ClientHello: no post-quantum key share
-			}
-			conn = utls.UClient(conn, &utls.Config{ServerName: url.Hostname()}, fingerprint)
-			if err := conn.(*utls.UConn).HandshakeContext(ctx); err != nil {
-				conn.Close()
-				return nil, err
-			}
-		}
-		return conn, nil
-	}
 	s.httpClient = &http.Client{
 		Transport: &http2.Transport{
+			Browser:         http2.Chromium,
 			IdleConnTimeout: net.ConnIdleTimeout,
 			ReadIdleTimeout: net.ChromeH2KeepAlivePeriod,
-			DialTLSContext:  s.dialContext,
+			DialTLSContext: func(ctx context.Context, network, addr string, cfg *gotls.Config) (net.Conn, error) {
+				dest, err := net.ParseDestination(network + ":" + addr)
+				if err != nil {
+					return nil, err
+				}
+				var conn net.Conn
+				if dispatcher != nil {
+					dnsCtx := toDnsContext(ctx, s.dohURL)
+					if h2c {
+						dnsCtx = session.ContextWithMitmAlpn11(dnsCtx, false) // for insurance
+						dnsCtx = session.ContextWithMitmServerName(dnsCtx, url.Hostname())
+					}
+					link, err := dispatcher.Dispatch(dnsCtx, dest)
+					select {
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					default:
+					}
+					if err != nil {
+						return nil, err
+					}
+					cc := common.ChainedClosable{}
+					if cw, ok := link.Writer.(common.Closable); ok {
+						cc = append(cc, cw)
+					}
+					if cr, ok := link.Reader.(common.Closable); ok {
+						cc = append(cc, cr)
+					}
+					conn = cnc.NewConnection(
+						cnc.ConnectionInputMulti(link.Writer),
+						cnc.ConnectionOutputMulti(link.Reader),
+						cnc.ConnectionOnClose(cc),
+					)
+				} else {
+					log.Record(&log.AccessMessage{
+						From:   "DNS",
+						To:     s.dohURL,
+						Status: log.AccessAccepted,
+						Detour: "local",
+					})
+					conn, err = internet.DialSystem(ctx, dest, nil)
+					if err != nil {
+						return nil, err
+					}
+				}
+				if !h2c && s.oneConn {
+					// smaller ClientHello: no post-quantum key share
+					conn = utls.UClient(conn, &utls.Config{ServerName: url.Hostname()}, utls.HelloChrome_120)
+					if err := conn.(*utls.UConn).HandshakeContext(ctx); err != nil {
+						conn.Close()
+						return nil, err
+					}
+					return conn, nil
+				}
+				if !h2c {
+					return tls.ChromeClient(ctx, conn, &gotls.Config{ServerName: url.Hostname()})
+				}
+				return conn, nil
+			},
 		},
 	}
 	return s
@@ -245,8 +252,6 @@ func (s *DoHNameServer) dohHTTPSContext(ctx context.Context, b []byte) ([]byte, 
 
 	req.Header.Add("Accept", "application/dns-message")
 	req.Header.Add("Content-Type", "application/dns-message")
-
-	hc := s.httpClient
 	if s.oneConn {
 		// "+one" modes: a fresh TCP+TLS connection per query (no reuse), no padding, and no
 		// browser-masquerade headers. An empty User-Agent makes net/http omit its default one.
@@ -257,6 +262,8 @@ func (s *DoHNameServer) dohHTTPSContext(ctx context.Context, b []byte) ([]byte, 
 		utils.TryDefaultHeadersWith(req.Header, "fetch")
 		req.Header.Set("X-Padding", utils.H2Base62Pad(crypto.RandBetween(100, 1000)))
 	}
+
+	hc := s.httpClient
 
 	resp, err := hc.Do(req.WithContext(ctx))
 	if err != nil {

@@ -178,23 +178,25 @@ func forFamily(opts []dialModeOption, ipv6 bool) []dialStep {
 
 // addrIsIPv6 reports whether addr's IP is IPv6 (IPv4 and IPv4-mapped count as IPv4).
 func addrIsIPv6(addr net.Addr) bool {
-	var ip net.IP
-	switch a := addr.(type) {
-	case *net.TCPAddr:
-		ip = a.IP
-	case *net.UDPAddr:
-		ip = a.IP
-	case *net.IPAddr:
-		ip = a.IP
-	default:
-		if addr == nil {
-			return false
-		}
-		host, _, err := net.SplitHostPort(addr.String())
-		if err != nil {
-			host = addr.String()
-		}
-		ip = net.ParseIP(host)
-	}
+	ip := addrIP(addr)
 	return ip != nil && ip.To4() == nil
+}
+
+// addrIP returns the IP of addr, or nil if it has none.
+func addrIP(addr net.Addr) net.IP {
+	switch a := addr.(type) {
+	case nil:
+		return nil
+	case *net.TCPAddr:
+		return a.IP
+	case *net.UDPAddr:
+		return a.IP
+	case *net.IPAddr:
+		return a.IP
+	}
+	host, _, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		host = addr.String()
+	}
+	return net.ParseIP(host)
 }

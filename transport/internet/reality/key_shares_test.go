@@ -86,7 +86,7 @@ func TestREALITYKeyShares(t *testing.T) {
 				}
 				defer conn.Close()
 				conn.SetDeadline(deadline)
-				_, err = Server(conn, serverConfig)
+				_, err = Server(t.Context(), conn, serverConfig)
 				serverDone <- err
 			}()
 

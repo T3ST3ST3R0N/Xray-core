@@ -11,20 +11,13 @@ import (
 	"testing"
 	"time"
 
-	dnsapp "github.com/xtls/xray-core/app/dns"
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/common/buf"
-	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
-	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/dns"
-	"github.com/xtls/xray-core/features/outbound"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/finalmask/fragment"
 	"github.com/xtls/xray-core/transport/internet/finalmask/salamander"
-	_ "github.com/xtls/xray-core/transport/internet/tcp"
 	"golang.org/x/crypto/curve25519"
 	"golang.zx2c4.com/wireguard/conn"
 )
@@ -34,20 +27,14 @@ type testDNS struct {
 	ips  []net.IP
 }
 
-func (*testDNS) Type() interface{} { return dns.ClientType() }
-func (*testDNS) Start() error      { return nil }
-func (*testDNS) Close() error      { return nil }
-func (d *testDNS) LookupIP(string, dns.IPOption) ([]net.IP, uint32, error) {
+func (*testDNS) Start() error { return nil }
+func (*testDNS) Close() error { return nil }
+func (d *testDNS) LookupIP(context.Context, string, dns.IPOption) ([]net.IP, uint32, error) {
 	if d.fail.Load() {
 		return nil, 0, dns.ErrEmptyResponse
 	}
 	return d.ips, 600, nil
 }
-
-// untagged is the outbound handler NewClient reads its tag from.
-type untagged struct{ outbound.Handler }
-
-func (untagged) Tag() string { return "" }
 
 func testKey(t testing.TB) (priv, pub string) {
 	var k [32]byte
@@ -63,20 +50,9 @@ func testKey(t testing.TB) (priv, pub string) {
 
 // The bind socket must come up for an endpoint that only Xray's DNS knows.
 func TestClientEndpointResolvedByXrayDNS(t *testing.T) {
-	v, err := core.New(&core.Config{App: []*serial.TypedMessage{serial.ToTypedMessage(&dnsapp.Config{
-		StaticHosts: []*dnsapp.Config_HostMapping{{
-			Domain: &geodata.DomainRule{Value: &geodata.DomainRule_Custom{Custom: &geodata.Domain{Type: geodata.Domain_Full, Value: "wg.test"}}},
-			Ip:     [][]byte{{127, 0, 0, 1}},
-		}},
-	})}})
-	common.Must(err)
-	ctx := context.WithValue(context.Background(), core.XrayKey(1), v)
-	ctx = session.ContextWithStreamSettings(ctx, &internet.MemoryStreamConfig{})
-	ctx = session.ContextWithFullHandler(ctx, untagged{})
-
 	priv, _ := testKey(t)
 	_, peerPub := testKey(t)
-	h, err := NewClient(ctx, &DeviceConfig{
+	h := newTestClient(t, &testDNS{ips: []net.IP{net.ParseIP("127.0.0.1")}}, &internet.MemoryStreamConfig{}, &DeviceConfig{
 		IsClient:    true,
 		NoKernelTun: true,
 		SecretKey:   priv,
@@ -84,8 +60,6 @@ func TestClientEndpointResolvedByXrayDNS(t *testing.T) {
 		Mtu:         1420,
 		Peers:       []*PeerConfig{{PublicKey: peerPub, Endpoint: "wg.test:51820", AllowedIps: []string{"0.0.0.0/0"}}},
 	})
-	common.Must(err)
-	t.Cleanup(func() { h.Close() })
 	if err := h.up(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -95,16 +69,11 @@ func TestClientEndpointResolvedByXrayDNS(t *testing.T) {
 // the next connection on the same device. A new device for each attempt would
 // leave the workers of the failed ones reading the shared TUN.
 func TestClientRetriesFailedSetup(t *testing.T) {
-	v, err := core.New(&core.Config{App: []*serial.TypedMessage{serial.ToTypedMessage(&dnsapp.Config{})}})
-	common.Must(err)
-	t.Cleanup(func() { v.Close() })
-	ctx := context.WithValue(context.Background(), core.XrayKey(1), v)
-	ctx = session.ContextWithStreamSettings(ctx, &internet.MemoryStreamConfig{})
-	ctx = session.ContextWithFullHandler(ctx, untagged{})
-
 	priv, _ := testKey(t)
 	_, peerPub := testKey(t)
-	h, err := NewClient(ctx, &DeviceConfig{
+	d := &testDNS{ips: []net.IP{net.ParseIP("127.0.0.1")}}
+	d.fail.Store(true)
+	h := newTestClient(t, d, &internet.MemoryStreamConfig{}, &DeviceConfig{
 		IsClient:    true,
 		NoKernelTun: true,
 		SecretKey:   priv,
@@ -112,11 +81,6 @@ func TestClientRetriesFailedSetup(t *testing.T) {
 		Mtu:         1420,
 		Peers:       []*PeerConfig{{PublicKey: peerPub, Endpoint: "wg.test:51820", AllowedIps: []string{"0.0.0.0/0"}}},
 	})
-	common.Must(err)
-	t.Cleanup(func() { h.Close() })
-	d := &testDNS{ips: []net.IP{net.ParseIP("127.0.0.1")}}
-	d.fail.Store(true)
-	h.bind.resolveFunc = MakeResolveLocal(d, &internet.MemoryStreamConfig{})
 	dev, b := h.dev, h.bind
 
 	before := runtime.NumGoroutine()
@@ -240,26 +204,13 @@ func TestUDPConnClientTargetsAndReplies(t *testing.T) {
 
 func newBindTestClient(t *testing.T, settings *internet.MemoryStreamConfig) *Handler {
 	t.Helper()
-	v, err := core.New(&core.Config{App: []*serial.TypedMessage{serial.ToTypedMessage(&dnsapp.Config{})}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { v.Close() })
-	ctx := context.WithValue(context.Background(), core.XrayKey(1), v)
-	ctx = session.ContextWithStreamSettings(ctx, settings)
-	ctx = session.ContextWithFullHandler(ctx, untagged{})
 	priv, _ := testKey(t)
 	_, pub := testKey(t)
-	h, err := NewClient(ctx, &DeviceConfig{
+	return newTestClient(t, new(testDNS), settings, &DeviceConfig{
 		IsClient: true, NoKernelTun: true, SecretKey: priv,
 		Endpoint: []string{"10.0.0.2"}, Mtu: 1420, Reserved: []byte{1, 2, 3},
 		Peers: []*PeerConfig{{PublicKey: pub, Endpoint: "127.0.0.1:51820", AllowedIps: []string{"0.0.0.0/0"}}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { h.Close() })
-	return h
 }
 
 func TestClientReusesDeviceAndUpdatesBindContext(t *testing.T) {
@@ -271,7 +222,9 @@ func TestClientReusesDeviceAndUpdatesBindContext(t *testing.T) {
 	type contextKey struct{}
 	opened := make(chan int, 2)
 	b.listenFunc = func(ctx context.Context) (net.PacketConn, error) {
-		opened <- ctx.Value(contextKey{}).(int)
+		if i, ok := ctx.Value(contextKey{}).(int); ok {
+			opened <- i
+		}
 		return stdnet.ListenPacket("udp4", "127.0.0.1:0")
 	}
 	for i := 1; i <= 2; i++ {
@@ -279,11 +232,26 @@ func TestClientReusesDeviceAndUpdatesBindContext(t *testing.T) {
 		if err := h.up(ctx); err != nil {
 			t.Fatal(err)
 		}
+		// The TUN's first event can bring the device up again after Down, outside
+		// any request. It comes only once, so take the device down and retry.
+		if len(opened) == 0 {
+			if err := dev.Down(); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.up(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if h.dev != dev || h.bind != b || h.ipc != "" {
 			t.Fatal("up replaced the device/bind or retained applied peer configuration")
 		}
-		if got := <-opened; got != i {
-			t.Fatalf("listener context = %d, want %d", got, i)
+		select {
+		case got := <-opened:
+			if got != i {
+				t.Fatalf("listener context = %d, want %d", got, i)
+			}
+		default:
+			t.Fatal("up did not open the bind with its context")
 		}
 		if err := dev.Down(); err != nil {
 			t.Fatal(err)
@@ -293,7 +261,7 @@ func TestClientReusesDeviceAndUpdatesBindContext(t *testing.T) {
 
 func TestClientDialerProxyFallbackBatchBound(t *testing.T) {
 	h := newBindTestClient(t, &internet.MemoryStreamConfig{
-		SocketSettings: &internet.SocketConfig{DialerProxy: "relay"},
+		FinalMask: internet.FinalMask{SocketSettings: &internet.SocketConfig{DialerProxy: "relay"}},
 	})
 	b := h.bind
 	if b.BatchSize() != 1 {
@@ -352,7 +320,7 @@ func TestClientBatchesWithTCPMasksOnly(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if settings.FinalMask == nil {
+			if !settings.FinalMask.HasMasks() {
 				t.Fatal("masks without a FinalMask")
 			}
 			h := newBindTestClient(t, settings)

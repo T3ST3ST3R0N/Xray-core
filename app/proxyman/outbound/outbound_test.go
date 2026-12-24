@@ -8,8 +8,8 @@ import (
 	"github.com/xtls/xray-core/app/proxyman"
 	. "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/serial"
-	"github.com/xtls/xray-core/transport"
 )
 
 // closingHandler records whether it was closed.
@@ -18,12 +18,12 @@ type closingHandler struct {
 	closed atomic.Bool
 }
 
-func (h *closingHandler) Start() error                              { return nil }
-func (h *closingHandler) Close() error                              { h.closed.Store(true); return nil }
-func (h *closingHandler) Tag() string                               { return h.tag }
-func (h *closingHandler) Dispatch(context.Context, *transport.Link) {}
-func (h *closingHandler) SenderSettings() *serial.TypedMessage      { return nil }
-func (h *closingHandler) ProxySettings() *serial.TypedMessage       { return nil }
+func (h *closingHandler) Start() error                         { return nil }
+func (h *closingHandler) Close() error                         { h.closed.Store(true); return nil }
+func (h *closingHandler) Tag() string                          { return h.tag }
+func (h *closingHandler) Dispatch(context.Context, *buf.Link)  {}
+func (h *closingHandler) SenderSettings() *serial.TypedMessage { return nil }
+func (h *closingHandler) ProxySettings() *serial.TypedMessage  { return nil }
 
 func TestRemoveHandlerClosesIt(t *testing.T) {
 	ohm, err := New(context.Background(), &proxyman.OutboundConfig{})

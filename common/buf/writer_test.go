@@ -3,6 +3,7 @@ package buf_test
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"errors"
 	"io"
@@ -15,9 +16,14 @@ import (
 	appstats "github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	. "github.com/xtls/xray-core/common/buf"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/transport/internet/stat"
-	"github.com/xtls/xray-core/transport/pipe"
 )
+
+func newCounter() appstats.Counter {
+	manager := common.Must2(appstats.NewManager(context.Background(), &appstats.Config{}))
+	return common.Must2(manager.RegisterCounter("test"))
+}
 
 func TestWriter(t *testing.T) {
 	lb := New()
@@ -151,8 +157,8 @@ func TestBufferToBytesWriterDelivery(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			conn, received := vectorTCPPair(t)
-			var counter appstats.Counter
-			writer := NewWriter(&stat.CounterConnection{Connection: conn.Conn, WriteCounter: &counter})
+			counter := newCounter()
+			writer := NewWriter(&stat.CounterConnection{Connection: conn.Conn, WriteCounter: counter})
 			mb, originals := managedVectorPayload(test.parts...)
 			common.Must(writer.WriteMultiBuffer(mb))
 			if got := received(); string(got) != test.want || counter.Value() != int64(len(test.want)) {
@@ -166,8 +172,8 @@ func TestBufferToBytesWriterDelivery(t *testing.T) {
 func TestBufferToBytesWriterEmpty(t *testing.T) {
 	conn, received := vectorTCPPair(t)
 	common.Must(conn.Close())
-	var counter appstats.Counter
-	writer := NewWriter(&stat.CounterConnection{Connection: conn.Conn, WriteCounter: &counter})
+	counter := newCounter()
+	writer := NewWriter(&stat.CounterConnection{Connection: conn.Conn, WriteCounter: counter})
 	empty, originals := managedVectorPayload("")
 	common.Must(writer.WriteMultiBuffer(append(MultiBuffer{nil}, empty...)))
 	if got := received(); len(got) != 0 || counter.Value() != 0 {
@@ -204,8 +210,8 @@ func TestBufferToBytesWriterPartialError(t *testing.T) {
 				}
 				return n, err
 			}
-			var counter appstats.Counter
-			writer := NewWriter(&stat.CounterConnection{Connection: conn, WriteCounter: &counter})
+			counter := newCounter()
+			writer := NewWriter(&stat.CounterConnection{Connection: conn, WriteCounter: counter})
 			mb, originals := managedVectorPayload(test.parts...)
 			if err := writer.WriteMultiBuffer(mb); err != failure {
 				t.Fatalf("error=%v", err)
@@ -247,8 +253,8 @@ func TestBufferToBytesWriterLargeAggregate(t *testing.T) {
 	// Count logical delivery into the real io.Discard consumer without sending
 	// gigabytes over the socket. SyscallConn still delegates to the real TCP fd.
 	conn.write = io.Discard.Write
-	var counter appstats.Counter
-	writer := NewWriter(&stat.CounterConnection{Connection: conn, WriteCounter: &counter})
+	counter := newCounter()
+	writer := NewWriter(&stat.CounterConnection{Connection: conn, WriteCounter: counter})
 	for _, views := range []int{2047, 2048, 2049, 4096} {
 		counter.Set(0)
 		mb := make(MultiBuffer, views)

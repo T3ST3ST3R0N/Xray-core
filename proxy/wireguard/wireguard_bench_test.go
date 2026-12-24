@@ -41,7 +41,7 @@ func benchmarkBuffers(count, size int) ([][]byte, []int, []conn.Endpoint) {
 
 func newThroughputTUN(tb testing.TB) tun.Device {
 	tb.Helper()
-	dev, _, err := CreateNetTUN([]netip.Addr{netip.MustParseAddr("10.66.0.1")}, nil, 1420, nil)
+	dev, _, err := CreateNetTUN(tb.Context(), []netip.Addr{netip.MustParseAddr("10.66.0.1")}, nil, 1420, nil)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -252,12 +252,12 @@ func (h benchmarkTCPHandler) HandleConnection(c xnet.Conn, _ xnet.Destination) {
 func newWireGuardTCPPair(tb testing.TB) (net.Conn, net.Conn) {
 	tb.Helper()
 	accepted := make(chan net.Conn, 1)
-	serverTUN, _, err := CreateNetTUN([]netip.Addr{netip.MustParseAddr("10.77.0.2")}, nil, 1420, benchmarkTCPHandler{accepted})
+	serverTUN, _, err := CreateNetTUN(tb.Context(), []netip.Addr{netip.MustParseAddr("10.77.0.2")}, nil, 1420, benchmarkTCPHandler{accepted})
 	if err != nil {
 		tb.Fatal(err)
 	}
 	tb.Cleanup(func() { serverTUN.Close() })
-	clientTUN, network, err := CreateNetTUN([]netip.Addr{netip.MustParseAddr("10.77.0.1")}, nil, 1420, nil)
+	clientTUN, network, err := CreateNetTUN(tb.Context(), []netip.Addr{netip.MustParseAddr("10.77.0.1")}, nil, 1420, nil)
 	if err != nil {
 		tb.Fatal(err)
 	}

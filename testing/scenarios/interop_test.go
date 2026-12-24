@@ -77,15 +77,20 @@ func TestUpstreamClient(t *testing.T) {
 		}
 		return s
 	}
-	vnext := func(protocol string, port net.Port, user obj) obj {
-		return obj{"protocol": protocol, "settings": obj{"vnext": []obj{{"address": "127.0.0.1", "port": port, "users": []obj{user}}}}}
-	}
-	server := func(port net.Port) obj { return obj{"servers": []obj{{"address": "127.0.0.1", "port": port}}} }
+	// The flat settings: v26.12.22 no longer reads the nested "vnext" and "servers".
+	server := func(port net.Port) obj { return obj{"address": "127.0.0.1", "port": port} }
 	with := func(o obj, kv ...any) obj {
 		for i := 0; i < len(kv); i += 2 {
 			o[kv[i].(string)] = kv[i+1]
 		}
 		return o
+	}
+	outbound := func(protocol string, port net.Port, user obj) obj {
+		settings := server(port)
+		for k, v := range user {
+			settings[k] = v
+		}
+		return obj{"protocol": protocol, "settings": settings}
 	}
 
 	cases := []struct {
@@ -97,7 +102,7 @@ func TestUpstreamClient(t *testing.T) {
 		{name: "VLESS", server: func(port net.Port) obj {
 			return obj{"protocol": "vless", "settings": obj{"clients": []obj{{"id": id}}, "decryption": "none"}}
 		}, client: func(port net.Port) obj {
-			return vnext("vless", port, obj{"id": id, "encryption": "none"})
+			return outbound("vless", port, obj{"id": id, "encryption": "none"})
 		}},
 		{name: "VLESSVisionTLS", server: func(port net.Port) obj {
 			return obj{
@@ -105,7 +110,7 @@ func TestUpstreamClient(t *testing.T) {
 				"streamSettings": stream("raw", "tls", serverTLS),
 			}
 		}, client: func(port net.Port) obj {
-			return with(vnext("vless", port, obj{"id": id, "encryption": "none", "flow": "xtls-rprx-vision"}), "streamSettings", stream("raw", "tls", clientTLS))
+			return with(outbound("vless", port, obj{"id": id, "encryption": "none", "flow": "xtls-rprx-vision"}), "streamSettings", stream("raw", "tls", clientTLS))
 		}},
 		{name: "VLESSVisionREALITY", server: func(port net.Port) obj {
 			return obj{
@@ -113,56 +118,52 @@ func TestUpstreamClient(t *testing.T) {
 				"streamSettings": stream("raw", "reality", obj{"target": realityTarget, "serverNames": []string{"example.com"}, "privateKey": realityPrivate, "shortIds": []string{"0123abcd"}}),
 			}
 		}, client: func(port net.Port) obj {
-			return with(vnext("vless", port, obj{"id": id, "encryption": "none", "flow": "xtls-rprx-vision"}),
+			return with(outbound("vless", port, obj{"id": id, "encryption": "none", "flow": "xtls-rprx-vision"}),
 				"streamSettings", stream("raw", "reality", obj{"serverName": "example.com", "password": realityPublic, "shortId": "0123abcd", "fingerprint": "chrome"}))
 		}},
 		{name: "VLESSWebSocketTLS", server: func(port net.Port) obj {
 			return obj{"protocol": "vless", "settings": obj{"clients": []obj{{"id": id}}, "decryption": "none"}, "streamSettings": stream("ws", "tls", serverTLS)}
 		}, client: func(port net.Port) obj {
-			return with(vnext("vless", port, obj{"id": id, "encryption": "none"}), "streamSettings", stream("ws", "tls", clientTLS))
+			return with(outbound("vless", port, obj{"id": id, "encryption": "none"}), "streamSettings", stream("ws", "tls", clientTLS))
 		}},
 		{name: "VLESSgRPCTLS", server: func(port net.Port) obj {
 			return obj{"protocol": "vless", "settings": obj{"clients": []obj{{"id": id}}, "decryption": "none"}, "streamSettings": stream("grpc", "tls", serverTLS)}
 		}, client: func(port net.Port) obj {
-			return with(vnext("vless", port, obj{"id": id, "encryption": "none"}), "streamSettings", stream("grpc", "tls", clientTLS))
+			return with(outbound("vless", port, obj{"id": id, "encryption": "none"}), "streamSettings", stream("grpc", "tls", clientTLS))
 		}},
 		{name: "VLESSXHTTPTLS", server: func(port net.Port) obj {
 			return obj{"protocol": "vless", "settings": obj{"clients": []obj{{"id": id}}, "decryption": "none"}, "streamSettings": stream("xhttp", "tls", serverTLS)}
 		}, client: func(port net.Port) obj {
-			return with(vnext("vless", port, obj{"id": id, "encryption": "none"}), "streamSettings", stream("xhttp", "tls", clientTLS))
+			return with(outbound("vless", port, obj{"id": id, "encryption": "none"}), "streamSettings", stream("xhttp", "tls", clientTLS))
 		}},
 		{name: "VMess", server: func(port net.Port) obj {
 			return obj{"protocol": "vmess", "settings": obj{"clients": []obj{{"id": id}}}}
 		}, client: func(port net.Port) obj {
-			return vnext("vmess", port, obj{"id": id, "security": "aes-128-gcm"})
+			return outbound("vmess", port, obj{"id": id, "security": "aes-128-gcm"})
 		}},
 		{name: "VMessWebSocketMux", server: func(port net.Port) obj {
 			return obj{"protocol": "vmess", "settings": obj{"clients": []obj{{"id": id}}}, "streamSettings": stream("ws", "", nil)}
 		}, client: func(port net.Port) obj {
-			outbound := vnext("vmess", port, obj{"id": id, "security": "chacha20-poly1305"})
-			outbound["settings"].(obj)["multiplex"] = obj{"concurrency": 8}
-			return with(outbound, "streamSettings", stream("ws", "", nil),
+			return with(outbound("vmess", port, obj{"id": id, "security": "chacha20-poly1305", "multiplex": obj{"concurrency": 8}}), "streamSettings", stream("ws", "", nil),
 				"mux", obj{"enabled": true, "concurrency": 8})
 		}},
 		{name: "TrojanTLS", server: func(port net.Port) obj {
 			return obj{"protocol": "trojan", "settings": obj{"clients": []obj{{"password": id}}}, "streamSettings": stream("raw", "tls", serverTLS)}
 		}, client: func(port net.Port) obj {
-			s := server(port)
-			s["servers"].([]obj)[0]["password"] = id
-			return obj{"protocol": "trojan", "settings": s, "streamSettings": stream("raw", "tls", clientTLS)}
+			return with(outbound("trojan", port, obj{"password": id}), "streamSettings", stream("raw", "tls", clientTLS))
 		}},
 		{name: "Shadowsocks", server: func(port net.Port) obj {
 			return obj{"protocol": "shadowsocks", "settings": obj{"method": "aes-128-gcm", "password": id, "network": "tcp,udp"}}
 		}, client: func(port net.Port) obj {
 			s := server(port)
-			with(s["servers"].([]obj)[0], "method", "aes-128-gcm", "password", id)
+			with(s, "method", "aes-128-gcm", "password", id)
 			return obj{"protocol": "shadowsocks", "settings": s}
 		}},
 		{name: "Shadowsocks2022", server: func(port net.Port) obj {
 			return obj{"protocol": "shadowsocks", "settings": obj{"method": "2022-blake3-aes-128-gcm", "password": ssServerKey, "network": "tcp,udp"}}
 		}, client: func(port net.Port) obj {
 			s := server(port)
-			with(s["servers"].([]obj)[0], "method", "2022-blake3-aes-128-gcm", "password", ssServerKey)
+			with(s, "method", "2022-blake3-aes-128-gcm", "password", ssServerKey)
 			return obj{"protocol": "shadowsocks", "settings": s}
 		}},
 		{name: "Shadowsocks2022MultiUser", server: func(port net.Port) obj {
@@ -172,7 +173,7 @@ func TestUpstreamClient(t *testing.T) {
 			}}
 		}, client: func(port net.Port) obj {
 			s := server(port)
-			with(s["servers"].([]obj)[0], "method", "2022-blake3-aes-128-gcm", "password", ssServerKey+":"+ssUserKey)
+			with(s, "method", "2022-blake3-aes-128-gcm", "password", ssServerKey+":"+ssUserKey)
 			return obj{"protocol": "shadowsocks", "settings": s}
 		}},
 		{name: "Shadowsocks2022MultiUserXUDP", server: func(port net.Port) obj {
@@ -182,7 +183,7 @@ func TestUpstreamClient(t *testing.T) {
 			}}
 		}, client: func(port net.Port) obj {
 			s := server(port)
-			with(s["servers"].([]obj)[0], "method", "2022-blake3-aes-128-gcm", "password", ssServerKey+":"+ssUserKey)
+			with(s, "method", "2022-blake3-aes-128-gcm", "password", ssServerKey+":"+ssUserKey)
 			return obj{
 				"protocol": "shadowsocks", "settings": s,
 				"mux": obj{"enabled": true, "concurrency": -1, "xudpConcurrency": 8, "xudpProxyUDP443": "allow"},
