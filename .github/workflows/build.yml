@@ -36,7 +36,8 @@ jobs:
       - name: Pick the version
         id: version
         run: |
-          VER=$(awk '/Version_[xyz] byte =/ {print $NF}' core/core.go | paste -sd.)
+          VER=$(awk '/(Major|Minor|Patch) byte =/ {print $NF}' common/version/version.go | paste -sd.)
+          [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] # stop if upstream moves the version again
           LAST=$(git ls-remote --tags origin "refs/tags/v${VER}-dev.*" | grep -v '\^{}' | sed 's|.*-dev\.||' | sort -n | tail -n 1)
           echo "tag=v${VER}-dev.$((LAST + 1))" >> "$GITHUB_OUTPUT"
 

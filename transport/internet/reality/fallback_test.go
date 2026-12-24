@@ -48,7 +48,7 @@ func TestRealityAuthenticatedAfterIdle(t *testing.T) {
 	defer inbound.Close()
 	done := make(chan error, 1)
 	go func() {
-		server, err := Server(inbound, config)
+		server, err := Server(t.Context(), inbound, config)
 		if err == nil {
 			var b [1]byte
 			if _, err = io.ReadFull(server, b[:]); err == nil {

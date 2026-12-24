@@ -7,13 +7,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
 )
 
 type legacyMuxPacket struct {
@@ -28,11 +27,11 @@ type legacyMuxTestRouter struct {
 
 var errLegacyMuxDirectDispatch = errors.New("destination passed to ordinary routing")
 
-func (*legacyMuxTestRouter) Dispatch(context.Context, net.Destination) (*transport.Link, error) {
+func (*legacyMuxTestRouter) Dispatch(context.Context, net.Destination) (*buf.Link, error) {
 	return nil, errLegacyMuxDirectDispatch
 }
 
-func (r *legacyMuxTestRouter) DispatchLink(_ context.Context, destination net.Destination, link *transport.Link) error {
+func (r *legacyMuxTestRouter) DispatchLink(_ context.Context, destination net.Destination, link *buf.Link) error {
 	defer common.Close(link.Writer)
 	packet, err := link.Reader.(buf.TimeoutReader).ReadMultiBufferTimeout(time.Second)
 	defer buf.ReleaseMulti(packet)

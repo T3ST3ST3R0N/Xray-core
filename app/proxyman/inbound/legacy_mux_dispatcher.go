@@ -3,12 +3,12 @@ package inbound
 import (
 	"context"
 
+	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/proxy/vless/multiplex"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/pipe"
 )
 
 var legacyMuxDestination = net.TCPDestination(net.DomainAddress("v1.mux.cool"), 9527)
@@ -19,7 +19,7 @@ type legacyMuxDispatcher struct {
 	routing.Dispatcher
 }
 
-func (d *legacyMuxDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
+func (d *legacyMuxDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 	if dest != legacyMuxDestination {
 		return d.Dispatcher.Dispatch(ctx, dest)
 	}
@@ -37,9 +37,9 @@ func (d *legacyMuxDispatcher) Dispatch(ctx context.Context, dest net.Destination
 	opts := pipe.OptionsFromContext(ctx)
 	uplinkReader, uplinkWriter := pipe.New(opts...)
 	downlinkReader, downlinkWriter := pipe.New(opts...)
-	multiplex.NewServerWorker(ctx, d.Dispatcher.DispatchLink, &transport.Link{
+	multiplex.NewServerWorker(ctx, d.Dispatcher.DispatchLink, &buf.Link{
 		Reader: uplinkReader,
 		Writer: downlinkWriter,
 	})
-	return &transport.Link{Reader: downlinkReader, Writer: uplinkWriter}, nil
+	return &buf.Link{Reader: downlinkReader, Writer: uplinkWriter}, nil
 }

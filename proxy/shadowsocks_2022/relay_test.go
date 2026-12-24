@@ -16,9 +16,7 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/features/routing"
 	. "github.com/xtls/xray-core/proxy/shadowsocks_2022"
-	"github.com/xtls/xray-core/transport"
 	"lukechampine.com/blake3"
 )
 
@@ -108,7 +106,7 @@ func TestRelayUDPSessionStabilityAndDispatch(t *testing.T) {
 		},
 	}
 
-	inbound, err := NewRelayServer(newTestContext(), config)
+	inbound, err := NewRelayServer(newTestContext(t), config)
 	if err != nil {
 		t.Fatalf("failed to create RelayServer: %v", err)
 	}
@@ -130,14 +128,14 @@ func TestRelayUDPSessionStabilityAndDispatch(t *testing.T) {
 	var mu sync.Mutex
 
 	disp := &dummyDispatcher{
-		onDispatch: func(ctx context.Context, d net.Destination) (*transport.Link, error) {
+		onDispatch: func(ctx context.Context, d net.Destination) (*buf.Link, error) {
 			dispatchCount.Add(1)
 			linkR, linkW := gonet.Pipe()
 			t.Cleanup(func() {
 				linkW.Close()
 				linkR.Close()
 			})
-			link := &transport.Link{
+			link := &buf.Link{
 				Reader: buf.NewReader(linkR),
 				Writer: &customWriter{
 					write: func(mb buf.MultiBuffer) error {
@@ -162,7 +160,7 @@ func TestRelayUDPSessionStabilityAndDispatch(t *testing.T) {
 	defer serverConn.Close()
 
 	inboundConn := &dummyStatConn{Conn: serverConn}
-	ctx, cancel := context.WithCancel(newTestContext())
+	ctx, cancel := context.WithCancel(newTestContext(t))
 	defer cancel()
 
 	go func() {
@@ -235,23 +233,22 @@ func (w *customWriter) Close() error {
 func (w *customWriter) Interrupt() {}
 
 type dummyDispatcher struct {
-	onDispatch func(ctx context.Context, dest net.Destination) (*transport.Link, error)
+	onDispatch func(ctx context.Context, dest net.Destination) (*buf.Link, error)
 }
 
-func (d *dummyDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
+func (d *dummyDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 	if d.onDispatch != nil {
 		return d.onDispatch(ctx, dest)
 	}
 	return nil, errors.New("not handled")
 }
 
-func (d *dummyDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *transport.Link) error {
+func (d *dummyDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *buf.Link) error {
 	return nil
 }
 
-func (d *dummyDispatcher) Start() error      { return nil }
-func (d *dummyDispatcher) Close() error      { return nil }
-func (d *dummyDispatcher) Type() interface{} { return routing.DispatcherType() }
+func (d *dummyDispatcher) Start() error { return nil }
+func (d *dummyDispatcher) Close() error { return nil }
 
 type dummyStatConn struct {
 	gonet.Conn
@@ -299,7 +296,7 @@ func TestRelayTCPHandshakeForwarding(t *testing.T) {
 				},
 			}
 
-			testCtx := newTestContext()
+			testCtx := newTestContext(t)
 			inbound, err := NewRelayServer(testCtx, relayConfig)
 			common.Must(err)
 
@@ -310,8 +307,8 @@ func TestRelayTCPHandshakeForwarding(t *testing.T) {
 			defer downstreamW.Close()
 
 			disp := &dummyDispatcher{
-				onDispatch: func(ctx context.Context, dest net.Destination) (*transport.Link, error) {
-					inLink := &transport.Link{
+				onDispatch: func(ctx context.Context, dest net.Destination) (*buf.Link, error) {
+					inLink := &buf.Link{
 						Reader: buf.NewReader(downstreamR),
 						Writer: &customWriter{
 							write: func(mb buf.MultiBuffer) error {

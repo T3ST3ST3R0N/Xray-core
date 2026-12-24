@@ -11,15 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/pipe"
 )
 
 func uotRequestBytes(t *testing.T, connect bool, dest net.Destination) []byte {
@@ -116,7 +115,7 @@ type uotEchoDispatcher struct {
 	wg      sync.WaitGroup
 }
 
-func (d *uotEchoDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
+func (d *uotEchoDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 	inbound := session.InboundFromContext(ctx)
 	d.records <- uotDispatchRecord{dest, inbound.User, inbound.Source}
 	input, requests := pipe.New()
@@ -139,7 +138,7 @@ func (d *uotEchoDispatcher) Dispatch(ctx context.Context, dest net.Destination) 
 			}
 		}
 	}()
-	return &transport.Link{Reader: responses, Writer: requests}, nil
+	return &buf.Link{Reader: responses, Writer: requests}, nil
 }
 
 func TestUoTRoutesDestinationsAndRetainsIdentity(t *testing.T) {
@@ -313,7 +312,7 @@ type uotGateDispatcher struct {
 	active  atomic.Int32
 }
 
-func (d *uotGateDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
+func (d *uotGateDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 	d.active.Add(1)
 	defer d.active.Add(-1)
 	close(d.entered)
@@ -404,7 +403,7 @@ type uotContextDispatcher struct {
 	mutations sync.WaitGroup
 }
 
-func (d *uotContextDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
+func (d *uotContextDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 	d.contexts <- ctx
 	d.mutations.Add(1)
 	go func() {
@@ -531,7 +530,7 @@ type uotRetiringDispatcher struct {
 	firstWriter *uotRetiringWriter
 }
 
-func (d *uotRetiringDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
+func (d *uotRetiringDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 	link, err := d.uotEchoDispatcher.Dispatch(ctx, dest)
 	if d.calls.Add(1) == 1 {
 		writer := &uotRetiringWriter{Writer: link.Writer, reader: link.Reader, retireFirst: d.retireFirst, interrupted: make(chan struct{}), settled: make(chan struct{})}

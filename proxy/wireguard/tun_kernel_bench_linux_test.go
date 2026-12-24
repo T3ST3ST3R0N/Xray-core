@@ -29,7 +29,7 @@ func BenchmarkKernelWireGuardTCP(b *testing.B) {
 		b.Fatal(err)
 	}
 	accepted := make(chan net.Conn, 1)
-	serverTUN, _, err := CreateNetTUN([]netip.Addr{netip.MustParseAddr("10.77.0.2")}, nil, 1420, benchmarkTCPHandler{accepted})
+	serverTUN, _, err := CreateNetTUN(b.Context(), []netip.Addr{netip.MustParseAddr("10.77.0.2")}, nil, 1420, benchmarkTCPHandler{accepted})
 	if err != nil {
 		b.Fatal(err)
 	}

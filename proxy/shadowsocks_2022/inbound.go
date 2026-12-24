@@ -4,7 +4,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/antireplay"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -12,17 +13,9 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
-
-func init() {
-	common.Must(common.RegisterConfig((*ServerConfig)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		return NewServer(ctx, config.(*ServerConfig))
-	}))
-}
 
 type Inbound struct {
 	networks      []net.Network
@@ -31,10 +24,11 @@ type Inbound struct {
 	user          *protocol.MemoryUser
 	saltFilter    *antireplay.ReplayFilter[[32]byte]
 	udpCodec      *UDPServerCodec
-	policyManager policy.Manager
+	policyManager *policy.Instance
 }
 
 func NewServer(ctx context.Context, config *ServerConfig) (*Inbound, error) {
+	instance := runtime.MustFromContext(ctx)
 	networks := config.Network
 	if len(networks) == 0 {
 		networks = []net.Network{
@@ -63,7 +57,6 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Inbound, error) {
 		return nil, err
 	}
 
-	v := core.MustFromContext(ctx)
 	return &Inbound{
 		networks:      networks,
 		method:        method,
@@ -71,7 +64,7 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Inbound, error) {
 		saltFilter:    antireplay.NewMapFilter[[32]byte](60),
 		user:          user,
 		udpCodec:      udpCodec,
-		policyManager: v.GetFeature(policy.ManagerType()).(policy.Manager),
+		policyManager: instance.Policy,
 	}, nil
 }
 
@@ -176,13 +169,8 @@ func (i *Inbound) processUDP(ctx context.Context, conn stat.Connection, dispatch
 				continue
 			}
 			sessionItem.UpdateAuthenticatedConn(ctx, conn, decoded.PacketID)
-			if err := sessionItem.EnsureServerState(i.udpCodec.method, i.udpCodec.psk); err != nil {
-				b.Release()
-				continue
-			}
-			sessionID := decoded.SessionID
 			route, err := sessionItem.ensureDestinationRoute(ctx, conn, decoded.Destination, dispatcher, i.policyManager, func(dest net.Destination, payload []byte) ([]byte, error) {
-				return sessionItem.EncodeServerPacket(i.udpCodec.method, sessionID, dest, payload)
+				return sessionItem.encodeReply(i.method, i.psk, dest, payload)
 			})
 			if err != nil {
 				b.Release()

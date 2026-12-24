@@ -11,9 +11,9 @@ import (
 	"sync/atomic"
 	"syscall"
 
+	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
-	"github.com/xtls/xray-core/features/stats"
 	"golang.org/x/net/ipv6"
 	"golang.zx2c4.com/wireguard/conn"
 )

@@ -6,6 +6,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -13,9 +15,6 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
@@ -36,7 +35,7 @@ type udpDestinationRoute struct {
 	cancel context.CancelFunc
 	ready  chan struct{}
 	err    error // published by closing ready
-	link   atomic.Pointer[transport.Link]
+	link   atomic.Pointer[buf.Link]
 }
 
 func (r *udpDestinationRoute) close() {
@@ -72,7 +71,7 @@ func (s *ServerUDPSession) retireDestinationRoute(route *udpDestinationRoute) {
 	route.close()
 }
 
-func (s *ServerUDPSession) ensureDestinationRoute(ctx context.Context, conn stat.Connection, dest net.Destination, dispatcher routing.Dispatcher, policyManager policy.Manager, encode func(net.Destination, []byte) ([]byte, error)) (*udpDestinationRoute, error) {
+func (s *ServerUDPSession) ensureDestinationRoute(ctx context.Context, conn stat.Connection, dest net.Destination, dispatcher routing.Dispatcher, policyManager *policy.Instance, encode func(net.Destination, []byte) ([]byte, error)) (*udpDestinationRoute, error) {
 	s.Lock()
 	user := s.User
 	s.Unlock()
