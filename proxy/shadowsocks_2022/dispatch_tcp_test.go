@@ -266,6 +266,18 @@ func TestDirectTCPWrapLinkNativeReader(t *testing.T) {
 	}
 }
 
+// settledGoroutines waits for the goroutine count to fall to limit and returns
+// it, or what it is after 100 ms. One high reading proves nothing: while the GC
+// frees their stacks, the runtime counts finished goroutines as running.
+func settledGoroutines(limit int) int {
+	n := runtime.NumGoroutine()
+	for i := 0; n > limit && i < 100; i++ {
+		time.Sleep(time.Millisecond)
+		n = runtime.NumGoroutine()
+	}
+	return n
+}
+
 func TestDirectTCPEarlyDataSniffSyncNoGoroutineLeak(t *testing.T) {
 	defer log.ReplaceWithSeverityLogger(log.GetSeverity())
 	log.ReplaceWithSeverityLogger(log.Severity_Warning)
@@ -294,7 +306,7 @@ func TestDirectTCPEarlyDataSniffSyncNoGoroutineLeak(t *testing.T) {
 			// 5s timeout would visibly leak a goroutine if a sleeping timer goroutine were spawned.
 			before := runtime.NumGoroutine()
 			mb, err := tr.ReadMultiBufferTimeout(5 * time.Second)
-			after := runtime.NumGoroutine()
+			after := settledGoroutines(before)
 			if err != nil || mb.String() != early {
 				t.Errorf("early read = %q, %v; want %q", mb.String(), err, early)
 			}
@@ -359,10 +371,8 @@ func TestDirectTCPEarlyDataSniffSyncNoGoroutineLeak(t *testing.T) {
 		wantTotal += int64(len(early) + len(c1) + len(c2))
 	}
 
-	// Give any finished goroutines a chance to park/exit.
-	runtime.Gosched()
-	if leaked := runtime.NumGoroutine() - baseGoroutines; leaked > 4 {
-		t.Fatalf("goroutines grew by %d after %d EarlyData sniffs (base=%d, now=%d)", leaked, iterations, baseGoroutines, runtime.NumGoroutine())
+	if now := settledGoroutines(baseGoroutines + 4); now > baseGoroutines+4 {
+		t.Fatalf("goroutines grew by %d after %d EarlyData sniffs (base=%d, now=%d)", now-baseGoroutines, iterations, baseGoroutines, now)
 	}
 
 	c := sm.GetCounter("user>>>early@example.org>>>traffic>>>uplink")
