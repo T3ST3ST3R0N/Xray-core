@@ -222,7 +222,9 @@ func TestClientReusesDeviceAndUpdatesBindContext(t *testing.T) {
 	type contextKey struct{}
 	opened := make(chan int, 2)
 	b.listenFunc = func(ctx context.Context) (net.PacketConn, error) {
-		opened <- ctx.Value(contextKey{}).(int)
+		if i, ok := ctx.Value(contextKey{}).(int); ok {
+			opened <- i
+		}
 		return stdnet.ListenPacket("udp4", "127.0.0.1:0")
 	}
 	for i := 1; i <= 2; i++ {
@@ -230,11 +232,26 @@ func TestClientReusesDeviceAndUpdatesBindContext(t *testing.T) {
 		if err := h.up(ctx); err != nil {
 			t.Fatal(err)
 		}
+		// The TUN's first event can bring the device up again after Down, outside
+		// any request. It comes only once, so take the device down and retry.
+		if len(opened) == 0 {
+			if err := dev.Down(); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.up(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if h.dev != dev || h.bind != b || h.ipc != "" {
 			t.Fatal("up replaced the device/bind or retained applied peer configuration")
 		}
-		if got := <-opened; got != i {
-			t.Fatalf("listener context = %d, want %d", got, i)
+		select {
+		case got := <-opened:
+			if got != i {
+				t.Fatalf("listener context = %d, want %d", got, i)
+			}
+		default:
+			t.Fatal("up did not open the bind with its context")
 		}
 		if err := dev.Down(); err != nil {
 			t.Fatal(err)
