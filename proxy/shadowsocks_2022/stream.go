@@ -126,6 +126,9 @@ func (w *StreamWriter) Write(p []byte) (int, error) {
 // WriteMultiBuffer consumes mb, including on write failure.
 func (w *StreamWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 	defer buf.ReleaseMulti(mb)
+	if len(mb) > 1 {
+		return w.writeBatch(mb)
+	}
 	for _, b := range mb {
 		p := b.Bytes()
 		for len(p) > 0 {
@@ -490,8 +493,9 @@ func (s *ServerStreamWriter) sendHeaderWithFirstPayload(payload []byte) (*Stream
 		return nil, err
 	}
 
-	respKey := DeriveSessionSubKey(s.psk, serverSaltSlice, s.method.KeySaltLength)
-	respAead, err := s.method.NewAEAD(respKey)
+	var respKey [32]byte
+	deriveSubKeyInto(respKey[:s.method.KeySaltLength], ContextSessionSubKey, s.psk, serverSaltSlice)
+	respAead, err := s.method.NewAEAD(respKey[:s.method.KeySaltLength])
 	if err != nil {
 		return nil, err
 	}
@@ -614,8 +618,9 @@ func (s *ServerStreamWriter) Close() error {
 // InitServerStream decrypts the client request header, verifies the timestamp and replay filter,
 // and returns a StreamReader for subsequent stream chunks.
 func InitServerStream(conn net.Conn, method *CipherMethod, psk, saltSlice []byte, salt [32]byte, fixedChunk []byte, saltFilter *antireplay.ReplayFilter[[32]byte]) (*StreamReader, *ClientRequestHeader, error) {
-	sessionKey := DeriveSessionSubKey(psk, saltSlice, method.KeySaltLength)
-	aead, err := method.NewAEAD(sessionKey)
+	var sessionKey [32]byte
+	deriveSubKeyInto(sessionKey[:method.KeySaltLength], ContextSessionSubKey, psk, saltSlice)
+	aead, err := method.NewAEAD(sessionKey[:method.KeySaltLength])
 	if err != nil {
 		return nil, nil, err
 	}

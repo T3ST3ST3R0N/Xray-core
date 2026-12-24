@@ -38,12 +38,8 @@ func ParsePSKList(password string, keyLength int) ([][]byte, error) {
 }
 
 func deriveSubKey(ctx string, psk, salt []byte, keyLength int) []byte {
-	var keyMaterial [64]byte
-	kmLen := len(psk) + len(salt)
-	copy(keyMaterial[:], psk)
-	copy(keyMaterial[len(psk):], salt)
 	out := make([]byte, keyLength)
-	blake3.DeriveKey(out, ctx, keyMaterial[:kmLen])
+	deriveSubKeyInto(out, ctx, psk, salt)
 	return out
 }
 
@@ -63,8 +59,9 @@ func DeriveUserPSKHash(userPSK []byte) [AESBlockSize]byte {
 }
 
 func DecryptEIH(method *CipherMethod, key, salt, eih []byte) ([AESBlockSize]byte, error) {
-	identitySubkey := DeriveIdentitySubKey(key, salt, method.KeySaltLength)
-	block, err := method.NewBlock(identitySubkey)
+	var identitySubkey [32]byte
+	deriveSubKeyInto(identitySubkey[:method.KeySaltLength], ContextIdentitySubKey, key, salt)
+	block, err := method.NewBlock(identitySubkey[:method.KeySaltLength])
 	if err != nil {
 		return [AESBlockSize]byte{}, err
 	}

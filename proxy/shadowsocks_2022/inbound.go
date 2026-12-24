@@ -129,6 +129,10 @@ func (i *Inbound) processTCP(ctx context.Context, conn net.Conn, dispatcher rout
 		return processSingUoT(ctx, conn, dest, reqHeader.EarlyData, reader, writer, dispatcher, i.policyManager.ForLevel(uint32(i.user.Level)))
 	}
 
+	if dest != legacyMuxDestination {
+		return dispatchTCP(ctx, dispatcher, conn, i.policyManager.ForLevel(uint32(i.user.Level)), reqHeader, reader, writer)
+	}
+
 	link, err := dispatcher.Dispatch(ctx, dest)
 	if err != nil {
 		return err
