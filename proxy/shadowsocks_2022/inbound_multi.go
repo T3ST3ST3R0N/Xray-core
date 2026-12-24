@@ -8,7 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/antireplay"
 	"github.com/xtls/xray-core/common/buf"
 	c "github.com/xtls/xray-core/common/ctx"
@@ -19,20 +20,13 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/common/uuid"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
-func init() {
-	common.Must(common.RegisterConfig((*MultiUserServerConfig)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		return NewMultiServer(ctx, config.(*MultiUserServerConfig))
-	}))
-}
-
 type MultiUserInbound struct {
 	sync.Mutex
+	ctx           context.Context
 	networks      []net.Network
 	method        *CipherMethod
 	masterPSK     []byte
@@ -41,10 +35,11 @@ type MultiUserInbound struct {
 	userCount     atomic.Int64
 	saltFilter    *antireplay.ReplayFilter[[32]byte]
 	udpCodec      *UDPMultiServerCodec
-	policyManager policy.Manager
+	policyManager *policy.Instance
 }
 
 func NewMultiServer(ctx context.Context, config *MultiUserServerConfig) (*MultiUserInbound, error) {
+	instance := runtime.MustFromContext(ctx)
 	networks := config.Network
 	if len(networks) == 0 {
 		networks = []net.Network{
@@ -71,8 +66,8 @@ func NewMultiServer(ctx context.Context, config *MultiUserServerConfig) (*MultiU
 		return nil, err
 	}
 
-	v := core.MustFromContext(ctx)
 	i := &MultiUserInbound{
+		ctx:           ctx,
 		networks:      networks,
 		method:        method,
 		masterPSK:     masterPSK,
@@ -80,7 +75,7 @@ func NewMultiServer(ctx context.Context, config *MultiUserServerConfig) (*MultiU
 		usersByEmail:  &utils.TypedSyncMap[string, *protocol.MemoryUser]{},
 		saltFilter:    antireplay.NewMapFilter[[32]byte](60),
 		udpCodec:      udpCodec,
-		policyManager: v.GetFeature(policy.ManagerType()).(policy.Manager),
+		policyManager: instance.Policy,
 	}
 
 	for idx, user := range config.Users {
@@ -122,7 +117,7 @@ func (i *MultiUserInbound) AddUser(ctx context.Context, u *protocol.MemoryUser) 
 		return ErrBadKey
 	}
 
-	memAcc.Ctx, memAcc.Cancel = context.WithCancel(context.Background())
+	memAcc.Ctx, memAcc.Cancel = context.WithCancel(i.ctx)
 
 	pskHash := DeriveUserPSKHash(memAcc.Key)
 	i.usersByHash.Store(pskHash, u)
@@ -308,13 +303,8 @@ func (i *MultiUserInbound) processUDP(ctx context.Context, conn stat.Connection,
 			}
 			sessionItem.UpdateAuthenticatedConn(ctx, conn, decoded.PacketID)
 			userPSK := user.Account.(*MemoryAccount).Key
-			if err := sessionItem.EnsureServerState(i.method, userPSK); err != nil {
-				b.Release()
-				continue
-			}
-			sessionID := decoded.SessionID
 			route, err := sessionItem.ensureDestinationRoute(ctx, conn, decoded.Destination, dispatcher, i.policyManager, func(dest net.Destination, payload []byte) ([]byte, error) {
-				return sessionItem.EncodeServerPacket(i.method, sessionID, dest, payload)
+				return sessionItem.encodeReply(i.method, userPSK, dest, payload)
 			})
 			if err != nil {
 				b.Release()

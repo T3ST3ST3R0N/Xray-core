@@ -36,7 +36,7 @@ func TestAuthenticatedSilentTarget(t *testing.T) {
 	defer inbound.Close()
 	done := make(chan error, 1)
 	start := time.Now()
-	go func() { _, err := Server(inbound, cfg); done <- err }()
+	go func() { _, err := Server(t.Context(), inbound, cfg); done <- err }()
 	go UClient(raw, &Config{ServerName: name, Fingerprint: "chrome", PublicKey: key.PublicKey().Bytes()}, t.Context(), xnet.TCPDestination(xnet.DomainAddress(name), 443))
 	select {
 	case err := <-done:

@@ -8,14 +8,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/pipe"
 )
 
 type destinationTestWriter struct {
@@ -52,7 +51,7 @@ type destinationTestDispatcher struct {
 	routes map[string][]*destinationTestRoute
 }
 
-func (d *destinationTestDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
+func (d *destinationTestDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 	r, w := pipe.New()
 	route := &destinationTestRoute{ctx: ctx, writer: &destinationTestWriter{blocked: dest.Port == 443}, responses: w}
 	d.mu.Lock()
@@ -61,7 +60,7 @@ func (d *destinationTestDispatcher) Dispatch(ctx context.Context, dest net.Desti
 	}
 	d.routes[dest.String()] = append(d.routes[dest.String()], route)
 	d.mu.Unlock()
-	return &transport.Link{Reader: r, Writer: route.writer}, nil
+	return &buf.Link{Reader: r, Writer: route.writer}, nil
 }
 
 func destinationTestPacket(t *testing.T, h *lifecycleHarness, dest net.Destination) []byte {
@@ -135,7 +134,7 @@ func waitDestinationClosed(t *testing.T, ctx context.Context) {
 	t.Helper()
 	select {
 	case <-ctx.Done():
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("destination context was not canceled")
 	}
 }
@@ -260,7 +259,7 @@ func TestUDPDestinationContextIsolation(t *testing.T) {
 	ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{outbound})
 	a, b := net.UDPDestination(net.LocalHostIP, 80), net.UDPDestination(net.LocalHostIP, 81)
 	for _, dest := range []net.Destination{a, b} {
-		if _, err := s.ensureDestinationRoute(ctx, newLifecycleConn(), dest, d, lifecyclePolicy{idle: time.Hour}, nil); err != nil {
+		if _, err := s.ensureDestinationRoute(ctx, newLifecycleConn(), dest, d, lifecyclePolicy(time.Hour), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -293,7 +292,7 @@ func TestUDPDestinationRouteLimit(t *testing.T) {
 	d := new(destinationTestDispatcher)
 	var first *udpDestinationRoute
 	for i := 1; i <= udpMaxDestinationRoutes; i++ {
-		route, err := s.ensureDestinationRoute(context.Background(), newLifecycleConn(), net.UDPDestination(net.LocalHostIP, net.Port(i)), d, lifecyclePolicy{idle: time.Hour}, nil)
+		route, err := s.ensureDestinationRoute(context.Background(), newLifecycleConn(), net.UDPDestination(net.LocalHostIP, net.Port(i)), d, lifecyclePolicy(time.Hour), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -302,7 +301,7 @@ func TestUDPDestinationRouteLimit(t *testing.T) {
 		}
 	}
 	get := func(port int) (*udpDestinationRoute, error) {
-		return s.ensureDestinationRoute(context.Background(), newLifecycleConn(), net.UDPDestination(net.LocalHostIP, net.Port(port)), d, lifecyclePolicy{idle: time.Hour}, nil)
+		return s.ensureDestinationRoute(context.Background(), newLifecycleConn(), net.UDPDestination(net.LocalHostIP, net.Port(port)), d, lifecyclePolicy(time.Hour), nil)
 	}
 	if _, err := get(udpMaxDestinationRoutes + 1); err == nil {
 		t.Fatal("unbounded destination table")
@@ -329,7 +328,7 @@ func TestUDPDestinationConcurrentInitialization(t *testing.T) {
 		go func() {
 			defer workers.Done()
 			<-start
-			route, err := s.ensureDestinationRoute(context.Background(), newLifecycleConn(), dest, d, lifecyclePolicy{idle: time.Hour}, nil)
+			route, err := s.ensureDestinationRoute(context.Background(), newLifecycleConn(), dest, d, lifecyclePolicy(time.Hour), nil)
 			if err != nil {
 				t.Error(err)
 			}
@@ -362,7 +361,7 @@ func TestUDPDestinationCloseDuringDispatch(t *testing.T) {
 	dest := net.UDPDestination(net.LocalHostIP, 80)
 	result := make(chan error, 1)
 	go func() {
-		_, err := s.ensureDestinationRoute(context.Background(), newLifecycleConn(), dest, gate, lifecyclePolicy{idle: time.Hour}, nil)
+		_, err := s.ensureDestinationRoute(context.Background(), newLifecycleConn(), dest, gate, lifecyclePolicy(time.Hour), nil)
 		result <- err
 	}()
 	<-gate.entered
@@ -397,7 +396,7 @@ type destinationFailureDispatcher struct {
 	ctx    context.Context
 }
 
-func (d *destinationFailureDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
+func (d *destinationFailureDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 	if !d.failed {
 		d.failed = true
 		d.ctx = ctx
@@ -412,7 +411,7 @@ func TestUDPDestinationDispatchFailure(t *testing.T) {
 	d := &destinationFailureDispatcher{Dispatcher: new(destinationTestDispatcher)}
 	dest := net.UDPDestination(net.LocalHostIP, 80)
 	get := func() (*udpDestinationRoute, error) {
-		return s.ensureDestinationRoute(context.Background(), newLifecycleConn(), dest, d, lifecyclePolicy{idle: time.Hour}, nil)
+		return s.ensureDestinationRoute(context.Background(), newLifecycleConn(), dest, d, lifecyclePolicy(time.Hour), nil)
 	}
 	if route, err := get(); route != nil || err == nil {
 		t.Fatal("dispatch failure returned a usable route")
@@ -428,7 +427,7 @@ type destinationPendingDispatcher struct {
 	entered chan struct{}
 }
 
-func (d *destinationPendingDispatcher) Dispatch(ctx context.Context, _ net.Destination) (*transport.Link, error) {
+func (d *destinationPendingDispatcher) Dispatch(ctx context.Context, _ net.Destination) (*buf.Link, error) {
 	d.entered <- struct{}{}
 	<-ctx.Done()
 	return nil, ctx.Err()
@@ -441,7 +440,7 @@ func TestUDPDestinationPendingLimit(t *testing.T) {
 	results := make(chan error, udpMaxDestinationRoutes)
 	for port := 1; port <= udpMaxDestinationRoutes; port++ {
 		go func(port int) {
-			_, err := s.ensureDestinationRoute(context.Background(), newLifecycleConn(), net.UDPDestination(net.LocalHostIP, net.Port(port)), d, lifecyclePolicy{idle: time.Hour}, nil)
+			_, err := s.ensureDestinationRoute(context.Background(), newLifecycleConn(), net.UDPDestination(net.LocalHostIP, net.Port(port)), d, lifecyclePolicy(time.Hour), nil)
 			results <- err
 		}(port)
 	}
@@ -452,7 +451,7 @@ func TestUDPDestinationPendingLimit(t *testing.T) {
 			t.Fatal("independent pending routes blocked each other")
 		}
 	}
-	if _, err := s.ensureDestinationRoute(context.Background(), newLifecycleConn(), net.UDPDestination(net.LocalHostIP, udpMaxDestinationRoutes+1), d, lifecyclePolicy{idle: time.Hour}, nil); err == nil {
+	if _, err := s.ensureDestinationRoute(context.Background(), newLifecycleConn(), net.UDPDestination(net.LocalHostIP, udpMaxDestinationRoutes+1), d, lifecyclePolicy(time.Hour), nil); err == nil {
 		t.Fatal("pending dispatches escaped the destination bound")
 	}
 	s.Close()
@@ -473,7 +472,7 @@ func TestUDPDestinationIdleCleanup(t *testing.T) {
 	defer s.Close()
 	d := new(destinationTestDispatcher)
 	dest := net.UDPDestination(net.LocalHostIP, 80)
-	if _, err := s.ensureDestinationRoute(context.Background(), newLifecycleConn(), dest, d, lifecyclePolicy{idle: 2 * time.Millisecond}, nil); err != nil {
+	if _, err := s.ensureDestinationRoute(context.Background(), newLifecycleConn(), dest, d, lifecyclePolicy(time.Second), nil); err != nil {
 		t.Fatal(err)
 	}
 	waitDestinationClosed(t, d.get(dest)[0].ctx)

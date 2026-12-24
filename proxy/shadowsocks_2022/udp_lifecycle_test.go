@@ -11,16 +11,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/proxyman/inbound"
+	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/utils"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet/stat"
-	"github.com/xtls/xray-core/transport/pipe"
 )
 
 type lifecycleConn struct {
@@ -47,15 +48,17 @@ func (c *lifecycleConn) RemoteAddr() net.Addr {
 	return &net.UDPAddr{IP: net.IP{127, 0, 0, 1}, Port: 12345}
 }
 
-type lifecyclePolicy struct {
-	policy.Manager
-	idle time.Duration
+func lifecyclePolicy(idle time.Duration) *policy.Instance {
+	p, err := policy.New(context.Background(), &policy.Config{Level: map[uint32]*policy.Policy{
+		0: {Timeout: &policy.Policy_Timeout{ConnectionIdle: &policy.Second{Value: uint32(idle / time.Second)}}},
+	}})
+	common.Must(err)
+	return p
 }
 
-func (p lifecyclePolicy) ForLevel(uint32) policy.Session {
-	s := policy.SessionDefault()
-	s.Timeouts.ConnectionIdle = p.idle
-	return s
+// lifecycleContext carries the inbound that owns the sessions without a user account.
+func lifecycleContext(ctx context.Context) context.Context {
+	return inbound.ContextWithHandler(ctx, &inbound.AlwaysOnInboundHandler{Ctx: ctx})
 }
 
 type lifecycleWriter struct{ count atomic.Int32 }
@@ -74,12 +77,12 @@ type lifecycleDispatcher struct {
 	ctx       context.Context
 }
 
-func (d *lifecycleDispatcher) Dispatch(ctx context.Context, _ net.Destination) (*transport.Link, error) {
+func (d *lifecycleDispatcher) Dispatch(ctx context.Context, _ net.Destination) (*buf.Link, error) {
 	d.count.Add(1)
 	reader, writer := pipe.New()
 	d.responses = writer
 	d.ctx = ctx
-	return &transport.Link{Reader: reader, Writer: &d.writer}, nil
+	return &buf.Link{Reader: reader, Writer: &d.writer}, nil
 }
 
 type lifecycleHarness struct {
@@ -101,7 +104,7 @@ func newLifecycleHarness(t *testing.T, methodName string, multi bool) *lifecycle
 	keys := [][]byte{key}
 	h := &lifecycleHarness{dispatch: new(lifecycleDispatcher)}
 	user := &protocol.MemoryUser{Email: "test@example.invalid", Account: &MemoryAccount{Key: key}}
-	p := lifecyclePolicy{idle: time.Hour}
+	p := lifecyclePolicy(time.Hour)
 	if multi {
 		master := bytes.Repeat([]byte{2}, method.KeySaltLength)
 		keys = [][]byte{master, key}
@@ -120,7 +123,7 @@ func newLifecycleHarness(t *testing.T, methodName string, multi bool) *lifecycle
 		if err != nil {
 			t.Fatal(err)
 		}
-		inbound := &Inbound{udpCodec: codec, user: user, policyManager: p}
+		inbound := &Inbound{method: method, psk: key, udpCodec: codec, user: user, policyManager: p}
 		h.single = inbound
 		h.manager = codec.sessions
 		h.process = inbound.processUDP
@@ -240,7 +243,7 @@ func TestUDPEndedSessionCommitsNoPacket(t *testing.T) {
 
 func TestUDPSessionsKeepOwnInboundUser(t *testing.T) {
 	inbound := &session.Inbound{Tag: "in"}
-	ctx := session.ContextWithInbound(context.Background(), inbound)
+	ctx := session.ContextWithInbound(lifecycleContext(context.Background()), inbound)
 	m := NewUDPSessionManager(time.Hour)
 	var dispatchers []*lifecycleDispatcher
 	for n, email := range []string{"a@example.invalid", "b@example.invalid"} {
@@ -248,7 +251,7 @@ func TestUDPSessionsKeepOwnInboundUser(t *testing.T) {
 		defer s.Close()
 		s.User = &protocol.MemoryUser{Email: email}
 		d := new(lifecycleDispatcher)
-		if _, err := s.EnsureLink(ctx, newLifecycleConn(), net.UDPDestination(net.LocalHostIP, 53), d, lifecyclePolicy{idle: time.Hour}, nil); err != nil {
+		if _, err := s.EnsureLink(ctx, newLifecycleConn(), net.UDPDestination(net.LocalHostIP, 53), d, lifecyclePolicy(time.Hour), nil); err != nil {
 			t.Fatal(err)
 		}
 		dispatchers = append(dispatchers, d)
@@ -471,7 +474,7 @@ type lifecycleGateDispatcher struct {
 	release chan struct{}
 }
 
-func (d *lifecycleGateDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
+func (d *lifecycleGateDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 	close(d.entered)
 	<-d.release
 	return d.Dispatcher.Dispatch(ctx, dest)
@@ -483,7 +486,7 @@ func TestUDPCloseDuringDispatchDoesNotResurrectSession(t *testing.T) {
 	gate := &lifecycleGateDispatcher{Dispatcher: h.dispatch, entered: make(chan struct{}), release: make(chan struct{})}
 	result := make(chan error, 1)
 	go func() {
-		_, err := s.EnsureLink(context.Background(), newLifecycleConn(), net.UDPDestination(net.LocalHostIP, 53), gate, lifecyclePolicy{idle: time.Hour}, nil)
+		_, err := s.EnsureLink(lifecycleContext(context.Background()), newLifecycleConn(), net.UDPDestination(net.LocalHostIP, 53), gate, lifecyclePolicy(time.Hour), nil)
 		result <- err
 	}()
 	<-gate.entered

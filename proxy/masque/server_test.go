@@ -12,12 +12,11 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
 	"golang.zx2c4.com/wireguard/tun"
 )
 
@@ -294,6 +293,7 @@ func TestServerReleasesAddresses(t *testing.T) {
 func TestServerRemoveUserClosesTunnels(t *testing.T) {
 	s, _ := newTestServer(t)
 	s.validator = newValidator()
+	s.ctx = t.Context()
 	alice := &protocol.MemoryUser{Email: "a@example.com", Account: &MemoryAccount{Password: "p"}}
 	bob := &protocol.MemoryUser{Email: "b@example.com", Account: &MemoryAccount{Password: "p"}}
 	require.NoError(t, s.AddUser(context.Background(), alice))
@@ -360,7 +360,7 @@ type closingDispatcher struct {
 	closed int32
 }
 
-func (d *closingDispatcher) DispatchLink(_ context.Context, _ net.Destination, link *transport.Link) error {
+func (d *closingDispatcher) DispatchLink(_ context.Context, _ net.Destination, link *buf.Link) error {
 	common.Close(link.Writer)
 	d.closed = d.conn.closed.Load()
 	return nil

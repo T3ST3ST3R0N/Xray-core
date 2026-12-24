@@ -23,7 +23,7 @@ func dialDelayedEcho(t *testing.T, echoDelay time.Duration) net.Conn {
 	listen, err := ListenWS(context.Background(), net.LocalHostIP, port, &internet.MemoryStreamConfig{
 		ProtocolName:     "websocket",
 		ProtocolSettings: &Config{Path: "ws"},
-	}, func(conn stat.Connection) {
+	}, func(_ context.Context, conn stat.Connection) {
 		go func() {
 			defer conn.Close()
 			time.Sleep(echoDelay)

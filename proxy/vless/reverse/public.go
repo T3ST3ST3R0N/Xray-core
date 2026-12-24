@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xtls/xray-core/app/observatory"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -14,29 +15,46 @@ import (
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
-	"github.com/xtls/xray-core/features"
-	"github.com/xtls/xray-core/features/extension"
 	"github.com/xtls/xray-core/proxy/vless/multiplex"
-	"github.com/xtls/xray-core/transport"
 	"google.golang.org/protobuf/proto"
 )
 
 type PublicEndpoint struct {
-	observer features.Feature
+	observer observatory.Observatory
 	tag      string
 	closed   bool
+	owners   int
 	access   sync.Mutex
 	workers  []*PublicWorker
 }
 
-func NewPublicEndpoint(tag string, observer features.Feature) *PublicEndpoint {
-	return &PublicEndpoint{tag: tag, observer: observer}
+func NewPublicEndpoint(tag string, observer observatory.Observatory) *PublicEndpoint {
+	return &PublicEndpoint{tag: tag, observer: observer, owners: 1}
+}
+
+// Retain shares the endpoint with another reverse account.
+func (p *PublicEndpoint) Retain() bool {
+	p.access.Lock()
+	defer p.access.Unlock()
+	if p.closed || p.owners == 0 {
+		return false
+	}
+	p.owners++
+	return true
+}
+
+// Release reports whether the last owner should unregister and close the endpoint.
+func (p *PublicEndpoint) Release() bool {
+	p.access.Lock()
+	defer p.access.Unlock()
+	p.owners--
+	return p.owners == 0
 }
 
 func (p *PublicEndpoint) Tag() string                          { return p.tag }
 func (p *PublicEndpoint) SenderSettings() *serial.TypedMessage { return nil }
 func (p *PublicEndpoint) ProxySettings() *serial.TypedMessage  { return nil }
-func (p *PublicEndpoint) Dispatch(ctx context.Context, link *transport.Link) {
+func (p *PublicEndpoint) Dispatch(ctx context.Context, link *buf.Link) {
 	reader, writer := link.Reader, link.Writer
 	if err := p.HandleConnection(ctx, link); err != nil {
 		errors.LogInfoInner(ctx, err, "failed to process reverse connection")
@@ -45,18 +63,18 @@ func (p *PublicEndpoint) Dispatch(ctx context.Context, link *transport.Link) {
 	}
 }
 
-func (p *PublicEndpoint) Accept(ctx context.Context, link *transport.Link) error {
+func (p *PublicEndpoint) Accept(ctx context.Context, link *buf.Link) error {
 	client := multiplex.NewClientWorker(ctx, *link, multiplex.ClientStrategy{})
 	target := net.UDPDestination(net.DomainAddress(internalDomain), 0)
-	controlCtx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{Target: target}})
-	s := multiplex.NewSession(controlCtx, &transport.Link{Writer: buf.Discard})
+	controlCtx := session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: target}})
+	s := multiplex.NewSession(controlCtx, &buf.Link{Writer: buf.Discard})
 	if !client.TryAdmit(controlCtx, s) {
 		client.Close()
 		return errors.New("failed to admit reverse control session")
 	}
 	worker := &PublicWorker{
 		client: client,
-		timer:  signal.CancelAfterInactivity(context.Background(), func() { client.Close() }, 24*time.Hour),
+		timer:  signal.CancelAfterInactivity(ctx, func() { client.Close() }, 24*time.Hour),
 	}
 	defer func() {
 		worker.Close()
@@ -71,7 +89,7 @@ func (p *PublicEndpoint) Accept(ctx context.Context, link *transport.Link) error
 	}
 	p.workers = append(p.workers, worker)
 	p.access.Unlock()
-	if observer, ok := p.observer.(extension.BurstObservatory); ok {
+	if observer, ok := p.observer.(observatory.BurstObservatory); ok {
 		go observer.Check([]string{p.tag})
 	}
 	go p.heartbeat(worker, s)
@@ -95,7 +113,7 @@ func (p *PublicEndpoint) Close() error {
 	return nil
 }
 
-func (p *PublicEndpoint) HandleConnection(ctx context.Context, link *transport.Link) error {
+func (p *PublicEndpoint) HandleConnection(ctx context.Context, link *buf.Link) error {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if ob == nil {

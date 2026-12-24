@@ -6,42 +6,38 @@ import (
 	goerrors "errors"
 	"io"
 	"math/big"
+	"sync"
 
-	"github.com/xtls/xray-core/common/dice"
-
+	"github.com/xtls/xray-core/app/outbound"
+	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/app/proxyman"
+	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
+	"github.com/xtls/xray-core/common/dice"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/outbound"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/stats"
+	"github.com/xtls/xray-core/core/configpb"
 	"github.com/xtls/xray-core/proxy"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"google.golang.org/protobuf/proto"
 )
 
-func getStatCounter(v *core.Instance, tag string) (stats.Counter, stats.Counter) {
+func getStatCounter(policyManager *policy.Instance, statsManager *stats.Instance, tag string) (stats.Counter, stats.Counter) {
 	var uplinkCounter stats.Counter
 	var downlinkCounter stats.Counter
 
-	policy := v.GetFeature(policy.ManagerType()).(policy.Manager)
-	if len(tag) > 0 && policy.ForSystem().Stats.OutboundUplink {
-		statsManager := v.GetFeature(stats.ManagerType()).(stats.Manager)
+	if len(tag) > 0 && policyManager.ForSystem().Stats.OutboundUplink {
 		name := "outbound>>>" + tag + ">>>traffic>>>uplink"
 		c, _ := statsManager.GetOrRegisterCounter(name)
 		if c != nil {
 			uplinkCounter = c
 		}
 	}
-	if len(tag) > 0 && policy.ForSystem().Stats.OutboundDownlink {
-		statsManager := v.GetFeature(stats.ManagerType()).(stats.Manager)
+	if len(tag) > 0 && policyManager.ForSystem().Stats.OutboundDownlink {
 		name := "outbound>>>" + tag + ">>>traffic>>>downlink"
 		c, _ := statsManager.GetOrRegisterCounter(name)
 		if c != nil {
@@ -52,32 +48,41 @@ func getStatCounter(v *core.Instance, tag string) (stats.Counter, stats.Counter)
 	return uplinkCounter, downlinkCounter
 }
 
-// Handler implements outbound.Handler.
-type Handler struct {
-	tag             string
-	senderSettings  *proxyman.SenderConfig
-	streamSettings  *internet.MemoryStreamConfig
-	proxyConfig     proto.Message
-	proxy           proxy.Outbound
-	uplinkCounter   stats.Counter
-	downlinkCounter stats.Counter
+type handlerKey struct{}
 
-	// ctx is canceled when the handler is closed, which ends its connections.
-	ctx    context.Context
-	cancel context.CancelFunc
+// FromContext returns the parent handler during outbound construction.
+func FromContext(ctx context.Context) *Handler {
+	h, _ := ctx.Value(handlerKey{}).(*Handler)
+	return h
 }
 
+// Handler implements outbound.Handler.
+type Handler struct {
+	Ctx             context.Context
+	closeOnce       func() error
+	tag             string
+	senderSettings  *proxyman.SenderConfig
+	StreamSettings  *internet.MemoryStreamConfig
+	Transport       internet.Dialer
+	proxyConfig     proto.Message
+	Proxy           proxy.Outbound
+	UplinkCounter   stats.Counter
+	DownlinkCounter stats.Counter
+}
+
+// CreateProxy builds an outbound proxy and returns the decoded proxy config.
+type CreateProxy func(context.Context, *serial.TypedMessage) (proxy.Outbound, proto.Message, error)
+
 // NewHandler creates a new Handler based on the given configuration.
-func NewHandler(ctx context.Context, config *core.OutboundHandlerConfig) (outbound.Handler, error) {
-	v := core.MustFromContext(ctx)
-	uplinkCounter, downlinkCounter := getStatCounter(v, config.Tag)
+func NewHandler(ctx context.Context, config *configpb.OutboundHandlerConfig, pm *policy.Instance, sm *stats.Instance, create CreateProxy) (outbound.Handler, error) {
+	uplinkCounter, downlinkCounter := getStatCounter(pm, sm, config.Tag)
 	h := &Handler{
 		tag:             config.Tag,
-		uplinkCounter:   uplinkCounter,
-		downlinkCounter: downlinkCounter,
+		UplinkCounter:   uplinkCounter,
+		DownlinkCounter: downlinkCounter,
 	}
-	h.ctx, h.cancel = context.WithCancel(context.Background())
 
+	var streamSettings *internet.StreamConfig
 	if config.SenderSettings != nil {
 		senderSettings, err := config.SenderSettings.GetInstance()
 		if err != nil {
@@ -86,39 +91,43 @@ func NewHandler(ctx context.Context, config *core.OutboundHandlerConfig) (outbou
 		switch s := senderSettings.(type) {
 		case *proxyman.SenderConfig:
 			h.senderSettings = s
-			mss, err := internet.ToMemoryStreamConfig(s.StreamSettings)
-			if err != nil {
-				return nil, errors.New("failed to parse stream settings").Base(err)
-			}
-			h.streamSettings = mss
+			streamSettings = s.StreamSettings
 		default:
 			return nil, errors.New("settings is not SenderConfig")
 		}
 	}
-
-	proxyConfig, err := config.ProxySettings.GetInstance()
+	mss, err := internet.ToMemoryStreamConfig(streamSettings)
 	if err != nil {
+		return nil, errors.New("failed to parse stream settings").Base(err)
+	}
+	transport := internet.Transports[mss.ProtocolName]
+	if transport.NewDialer == nil {
+		return nil, errors.New(mss.ProtocolName, " dialer not registered")
+	}
+	h.StreamSettings = mss
+
+	handlerCtx, cancel := context.WithCancel(context.WithValue(ctx, handlerKey{}, h))
+	h.Ctx = handlerCtx
+	mss.FinalMask.OwnerCtx = h.Ctx
+	transportDialer, err := transport.NewDialer(h.Ctx, mss)
+	if err != nil {
+		cancel()
 		return nil, err
 	}
+	h.Transport = transportDialer
+	proxyHandler, proxyConfig, err := create(h.Ctx, config.ProxySettings)
+	if err != nil {
+		cancel()
+		_ = common.Close(transportDialer)
+		return nil, err
+	}
+	h.Proxy = proxyHandler
 	h.proxyConfig = proxyConfig
-
-	ctx = session.ContextWithFullHandler(ctx, h)
-
-	if h.streamSettings != nil {
-		ctx = session.ContextWithStreamSettings(ctx, h.streamSettings)
-	}
-
-	rawProxyHandler, err := common.CreateObject(ctx, proxyConfig)
-	if err != nil {
-		return nil, err
-	}
-
-	proxyHandler, ok := rawProxyHandler.(proxy.Outbound)
-	if !ok {
-		return nil, errors.New("not an outbound handler")
-	}
-
-	h.proxy = proxyHandler
+	h.closeOnce = sync.OnceValue(func() error {
+		cancel()
+		return errors.Combine(common.Close(h.Proxy), common.Close(h.Transport))
+	})
+	context.AfterFunc(h.Ctx, func() { _ = h.Close() })
 	return h, nil
 }
 
@@ -127,15 +136,28 @@ func (h *Handler) Tag() string {
 	return h.tag
 }
 
-// Dispatch implements proxy.Outbound.Dispatch.
-func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
+// Dispatch implements outbound.Handler.
+func (h *Handler) Dispatch(ctx context.Context, link *buf.Link) {
+	// Migrating flows can outlive their original stream, but never their outbound.
+	if session.TimeoutOnlyFromContext(ctx) {
+		ctx = session.ContextWithTimeoutOnly(context.WithoutCancel(ctx), false)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	defer context.AfterFunc(h.ctx, func() {
+
+	reader, writer := link.Reader, link.Writer
+	abort := func() {
 		cancel()
-		common.Interrupt(link.Reader)
-		common.Interrupt(link.Writer)
-	})()
+		common.Interrupt(reader)
+		common.Interrupt(writer)
+	}
+	if h.Ctx.Err() != nil || ctx.Err() != nil {
+		abort()
+		return
+	}
+	stop := context.AfterFunc(h.Ctx, abort)
+	defer stop()
+
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if h.senderSettings != nil && h.senderSettings.TargetStrategy.HasStrategy() && ob.Target.Address.Family().IsDomain() {
@@ -146,14 +168,15 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 			if ob.Target.Network == net.Network_UDP && ob.OriginalTarget.Address != nil {
 				strategy = strategy.GetDynamicStrategy(ob.OriginalTarget.Address.Family())
 			}
-			ips, err := internet.LookupForIP(ob.Target.Address.Domain(), strategy, nil)
+			ips, err := internet.LookupForIP(ctx, ob.Target.Address.Domain(), strategy, nil)
 			if err != nil {
 				errors.LogInfoInner(ctx, err, "failed to resolve ip for target ", ob.Target.Address.Domain())
 				if h.senderSettings.TargetStrategy.ForceIP() {
 					err := errors.New("failed to resolve ip for target ", ob.Target.Address.Domain()).Base(err)
 					session.SubmitOutboundErrorToOriginator(ctx, err)
-					common.Interrupt(link.Writer)
-					common.Interrupt(link.Reader)
+					if stop() {
+						abort()
+					}
 					return
 				}
 			} else {
@@ -163,13 +186,18 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 			}
 		}
 	}
-	reader, writer := link.Reader, link.Writer
+	if h.senderSettings != nil && h.senderSettings.Via != nil {
+		h.SetOutboundGateway(ctx, ob)
+	}
 	if ob.Target.Network == net.Network_UDP && ob.OriginalTarget.Address != nil && ob.OriginalTarget.Address != ob.Target.Address {
 		link.Reader = &buf.EndpointOverrideReader{Reader: link.Reader, Dest: ob.Target.Address, OriginalDest: ob.OriginalTarget.Address}
 		link.Writer = &buf.EndpointOverrideWriter{Writer: link.Writer, Dest: ob.Target.Address, OriginalDest: ob.OriginalTarget.Address}
 	}
 
-	err := h.proxy.Process(ctx, link, h)
+	err := h.Proxy.Process(ctx, link)
+	if !stop() {
+		return
+	}
 	var completion interface{ DeferWriterClose() bool }
 	if goerrors.As(err, &completion) && completion.DeferWriterClose() {
 		go common.Close(writer)
@@ -199,26 +227,9 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 	common.Interrupt(reader)
 }
 
-func (h *Handler) DestIpAddress() net.IP {
-	return internet.DestIpAddress()
-}
-
-// Dial implements internet.Dialer.
-func (h *Handler) Dial(ctx context.Context, dest net.Destination) (stat.Connection, error) {
-	if h.senderSettings != nil && h.senderSettings.Via != nil {
-		outbounds := session.OutboundsFromContext(ctx)
-		ob := outbounds[len(outbounds)-1]
-		h.SetOutboundGateway(ctx, ob)
-	}
-
-	conn, err := internet.Dial(ctx, dest, h.streamSettings)
-	conn = h.getStatCouterConnection(conn)
-	return conn, err
-}
-
 func (h *Handler) SetOutboundGateway(ctx context.Context, ob *session.Outbound) {
 	if ob.Gateway == nil && h.senderSettings != nil && h.senderSettings.Via != nil &&
-		(h.streamSettings.SocketSettings == nil || len(h.streamSettings.SocketSettings.DialerProxy) == 0) {
+		(h.StreamSettings.SocketSettings == nil || len(h.StreamSettings.SocketSettings.DialerProxy) == 0) {
 		var domain string
 		addr := h.senderSettings.Via.AsAddress()
 		domain = h.senderSettings.Via.GetDomain()
@@ -245,20 +256,15 @@ func (h *Handler) SetOutboundGateway(ctx context.Context, ob *session.Outbound) 
 	}
 }
 
-func (h *Handler) getStatCouterConnection(conn stat.Connection) stat.Connection {
-	if h.uplinkCounter != nil || h.downlinkCounter != nil {
+func (h *Handler) WrapStatConn(conn stat.Connection) stat.Connection {
+	if h.UplinkCounter != nil || h.DownlinkCounter != nil {
 		return &stat.CounterConnection{
 			Connection:   conn,
-			ReadCounter:  h.downlinkCounter,
-			WriteCounter: h.uplinkCounter,
+			ReadCounter:  h.DownlinkCounter,
+			WriteCounter: h.UplinkCounter,
 		}
 	}
 	return conn
-}
-
-// GetOutbound implements proxy.GetOutbound.
-func (h *Handler) GetOutbound() proxy.Outbound {
-	return h.proxy
 }
 
 // Start implements common.Runnable.
@@ -268,9 +274,7 @@ func (h *Handler) Start() error {
 
 // Close implements common.Closable.
 func (h *Handler) Close() error {
-	h.cancel()
-	common.Close(h.proxy)
-	return nil
+	return h.closeOnce()
 }
 
 // SenderSettings implements outbound.Handler.

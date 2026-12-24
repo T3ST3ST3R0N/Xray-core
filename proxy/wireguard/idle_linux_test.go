@@ -13,10 +13,6 @@ import (
 	"testing"
 	"time"
 
-	dnsapp "github.com/xtls/xray-core/app/dns"
-	"github.com/xtls/xray-core/common/serial"
-	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/third_party/wireguard/device"
 	"github.com/xtls/xray-core/transport/internet"
 )
@@ -60,17 +56,10 @@ func benchmarkIdleOutbounds(b *testing.B, kernel bool) {
 		peerAddr = netip.MustParseAddr("fd77::1")
 	}
 
-	coreInstance, err := core.New(&core.Config{App: []*serial.TypedMessage{serial.ToTypedMessage(&dnsapp.Config{})}})
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer coreInstance.Close()
-	ctx := context.WithValue(b.Context(), core.XrayKey(1), coreInstance)
-	ctx = session.ContextWithStreamSettings(ctx, &internet.MemoryStreamConfig{})
-	ctx = session.ContextWithFullHandler(ctx, untagged{})
+	ctx := b.Context()
 
 	accepted := make(chan net.Conn, 1)
-	tdev, _, err := CreateNetTUN([]netip.Addr{peerAddr}, nil, 1420, benchmarkTCPHandler{accepted})
+	tdev, _, err := CreateNetTUN(b.Context(), []netip.Addr{peerAddr}, nil, 1420, benchmarkTCPHandler{accepted})
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -96,13 +85,10 @@ func benchmarkIdleOutbounds(b *testing.B, kernel bool) {
 		if err := peer.IpcSet("public_key=" + pub + "\nallowed_ip=" + netip.PrefixFrom(addr, addr.BitLen()).String() + "\n"); err != nil {
 			b.Fatal(err)
 		}
-		h, err := NewClient(ctx, &DeviceConfig{
+		h := newTestClient(b, new(testDNS), &internet.MemoryStreamConfig{}, &DeviceConfig{
 			IsClient: true, NoKernelTun: !kernel, Mtu: 1420, SecretKey: priv, Endpoint: []string{addr.String()},
 			Peers: []*PeerConfig{{PublicKey: public, Endpoint: endpoint, AllowedIps: []string{netip.PrefixFrom(peerAddr, peerAddr.BitLen()).String()}}},
 		})
-		if err != nil {
-			b.Fatal(err)
-		}
 		defer h.Close()
 		if err := h.up(ctx); err != nil {
 			b.Fatal(err)

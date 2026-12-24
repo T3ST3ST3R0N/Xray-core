@@ -8,6 +8,8 @@ import (
 	"maps"
 	"sync"
 
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -16,9 +18,6 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
 )
 
 const (
@@ -129,10 +128,10 @@ func processSingUoT(ctx context.Context, conn net.Conn, magic net.Destination, e
 	defer timer.SetTimeout(0)
 	var mu, writeMu sync.Mutex
 	var workers sync.WaitGroup
-	routes := make(map[string]*transport.Link)
+	routes := make(map[string]*buf.Link)
 	closeRoutes := func() {
 		mu.Lock()
-		links := make([]*transport.Link, 0, len(routes))
+		links := make([]*buf.Link, 0, len(routes))
 		for _, link := range routes {
 			links = append(links, link)
 		}
@@ -220,7 +219,7 @@ func processSingUoT(ctx context.Context, conn net.Conn, magic net.Destination, e
 			routes[key] = link
 			mu.Unlock()
 			workers.Add(1)
-			go func(link *transport.Link, dest net.Destination, key string) {
+			go func(link *buf.Link, dest net.Destination, key string) {
 				defer workers.Done()
 				defer routeCancel()
 				defer func() {
