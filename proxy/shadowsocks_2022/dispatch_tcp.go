@@ -7,14 +7,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/signal"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/features/stats"
-	"github.com/xtls/xray-core/transport"
 )
 
 // app/proxyman/inbound intercepts this carrier only in Dispatch, including XUDP.
@@ -37,7 +36,7 @@ func dispatchTCP(ctx context.Context, dispatcher routing.Dispatcher, conn net.Co
 		timeouts: p.Timeouts,
 		cancel:   cancel,
 	}
-	err := dispatcher.DispatchLink(ctx, req.Destination, &transport.Link{Reader: s, Writer: &tcpStreamWriter{s}})
+	err := dispatcher.DispatchLink(ctx, req.Destination, &buf.Link{Reader: s, Writer: &tcpStreamWriter{s}})
 	stop()
 	cancel()
 	s.drainPending(conn)

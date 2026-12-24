@@ -12,33 +12,31 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/dispatcher"
-	apppolicy "github.com/xtls/xray-core/app/policy"
-	appstats "github.com/xtls/xray-core/app/stats"
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/stats"
+	core "github.com/xtls/xray-core/core/runtime"
 	. "github.com/xtls/xray-core/proxy/shadowsocks_2022"
-	"github.com/xtls/xray-core/transport"
 )
 
 type directDispatcher struct {
 	dummyDispatcher
-	handle func(context.Context, net.Destination, *transport.Link) error
+	handle func(context.Context, net.Destination, *buf.Link) error
 }
 
-func (d *directDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *transport.Link) error {
+func (d *directDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *buf.Link) error {
 	return d.handle(ctx, dest, link)
 }
 
 func TestDirectTCP(t *testing.T) {
 	method, _ := GetCipherMethod(MethodAES128GCM)
 	for _, multi := range []bool{false, true} {
-		ctx := newTestContext()
+		ctx := newTestContext(t)
 		key := generateRandomKey(16)
 		psk, err := ParseKey(key, 16)
 		common.Must(err)
@@ -47,7 +45,7 @@ func TestDirectTCP(t *testing.T) {
 		defer client.Close()
 		common.Must(client.SetDeadline(time.Now().Add(3 * time.Second)))
 		done := make(chan error, 1)
-		dispatch := &directDispatcher{handle: func(ctx context.Context, dest net.Destination, link *transport.Link) error {
+		dispatch := &directDispatcher{handle: func(ctx context.Context, dest net.Destination, link *buf.Link) error {
 			if dest != net.TCPDestination(net.LocalHostIP, 443) || session.InboundFromContext(ctx).User.Email != "user@example.org" {
 				t.Error("destination or authenticated user changed")
 			}
@@ -102,7 +100,8 @@ func TestDirectTCPTimeout(t *testing.T) {
 	key := generateRandomKey(16)
 	psk, err := ParseKey(key, 16)
 	common.Must(err)
-	ctx := newTestContext()
+	// synctest: no Done channel from outside the bubble
+	ctx := context.WithoutCancel(newTestContext(t))
 	in, err := NewServer(ctx, &ServerConfig{Method: method.Name, Key: key})
 	common.Must(err)
 	for i, test := range []string{"idle", "request EOF", "blocked response", "cancel"} {
@@ -120,7 +119,7 @@ func TestDirectTCPTimeout(t *testing.T) {
 						client.Close()
 					}
 				}()
-				dispatch := &directDispatcher{handle: func(ctx context.Context, _ net.Destination, link *transport.Link) error {
+				dispatch := &directDispatcher{handle: func(ctx context.Context, _ net.Destination, link *buf.Link) error {
 					start := time.Now()
 					timeouts := policy.SessionDefault().Timeouts
 					want := timeouts.ConnectionIdle
@@ -160,12 +159,12 @@ func TestDirectTCPTimeout(t *testing.T) {
 	}
 }
 
-func newStatsManagers(t testing.TB) (policy.Manager, stats.Manager) {
+func newStatsManagers(t testing.TB) (*policy.Instance, *stats.Instance) {
 	t.Helper()
-	pm, err := apppolicy.New(context.Background(), &apppolicy.Config{
-		Level: map[uint32]*apppolicy.Policy{
+	pm, err := policy.New(context.Background(), &policy.Config{
+		Level: map[uint32]*policy.Policy{
 			0: {
-				Stats: &apppolicy.Policy_Stats{
+				Stats: &policy.Policy_Stats{
 					UserUplink:   true,
 					UserDownlink: true,
 				},
@@ -175,7 +174,7 @@ func newStatsManagers(t testing.TB) (policy.Manager, stats.Manager) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sm, err := appstats.NewManager(context.Background(), &appstats.Config{})
+	sm, err := stats.NewManager(context.Background(), &stats.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +190,7 @@ func TestDirectTCPWrapLinkNativeReader(t *testing.T) {
 	psk, err := ParseKey(key, 16)
 	common.Must(err)
 
-	ctx := newTestContext()
+	ctx := newTestContext(t)
 	in, err := NewServer(ctx, &ServerConfig{Method: method.Name, Key: key, Email: "native@example.org"})
 	common.Must(err)
 	pm, sm := newStatsManagers(t)
@@ -201,7 +200,7 @@ func TestDirectTCPWrapLinkNativeReader(t *testing.T) {
 	common.Must(client.SetDeadline(time.Now().Add(3 * time.Second)))
 
 	done := make(chan error, 1)
-	dispatch := &directDispatcher{handle: func(ctx context.Context, _ net.Destination, link *transport.Link) error {
+	dispatch := &directDispatcher{handle: func(ctx context.Context, _ net.Destination, link *buf.Link) error {
 		origReader := link.Reader
 		if _, isInterruptible := link.Writer.(common.Interruptible); isInterruptible {
 			t.Errorf("unwrapped writer %T unexpectedly implements common.Interruptible", link.Writer)
@@ -276,7 +275,7 @@ func TestDirectTCPEarlyDataSniffSyncNoGoroutineLeak(t *testing.T) {
 	psk, err := ParseKey(key, 16)
 	common.Must(err)
 
-	ctx := newTestContext()
+	ctx := newTestContext(t)
 	in, err := NewServer(ctx, &ServerConfig{Method: method.Name, Key: key, Email: "early@example.org"})
 	common.Must(err)
 	pm, sm := newStatsManagers(t)
@@ -288,7 +287,7 @@ func TestDirectTCPEarlyDataSniffSyncNoGoroutineLeak(t *testing.T) {
 		common.Must(client.SetDeadline(time.Now().Add(3 * time.Second)))
 
 		done := make(chan error, 1)
-		dispatch := &directDispatcher{handle: func(ctx context.Context, _ net.Destination, link *transport.Link) error {
+		dispatch := &directDispatcher{handle: func(ctx context.Context, _ net.Destination, link *buf.Link) error {
 			wrapped := dispatcher.WrapLink(ctx, pm, sm, link)
 			tr := wrapped.Reader.(buf.TimeoutReader)
 
@@ -381,7 +380,8 @@ func TestDirectTCPSniffTimeoutThenDelayedData(t *testing.T) {
 	psk, err := ParseKey(key, 16)
 	common.Must(err)
 
-	ctx := newTestContext()
+	// synctest: no Done channel from outside the bubble
+	ctx := context.WithoutCancel(newTestContext(t))
 	in, err := NewServer(ctx, &ServerConfig{Method: method.Name, Key: key, Email: "delayed@example.org"})
 	common.Must(err)
 	pm, sm := newStatsManagers(t)
@@ -421,7 +421,7 @@ func TestDirectTCPSniffTimeoutThenDelayedData(t *testing.T) {
 			clientErr <- nil
 		}()
 
-		dispatch := &directDispatcher{handle: func(ctx context.Context, _ net.Destination, link *transport.Link) error {
+		dispatch := &directDispatcher{handle: func(ctx context.Context, _ net.Destination, link *buf.Link) error {
 			wrapped := dispatcher.WrapLink(ctx, pm, sm, link)
 			tr := wrapped.Reader.(buf.TimeoutReader)
 
@@ -477,7 +477,8 @@ func TestDirectTCPSniffTimeoutThenCancelNoLeak(t *testing.T) {
 	psk, err := ParseKey(key, 16)
 	common.Must(err)
 
-	ctx := newTestContext()
+	// synctest: no Done channel from outside the bubble
+	ctx := context.WithoutCancel(newTestContext(t))
 	in, err := NewServer(ctx, &ServerConfig{Method: method.Name, Key: key, Email: "cancel@example.org"})
 	common.Must(err)
 	pm, sm := newStatsManagers(t)
@@ -494,7 +495,7 @@ func TestDirectTCPSniffTimeoutThenCancelNoLeak(t *testing.T) {
 			common.Must(err)
 		}()
 
-		dispatch := &directDispatcher{handle: func(ctx context.Context, _ net.Destination, link *transport.Link) error {
+		dispatch := &directDispatcher{handle: func(ctx context.Context, _ net.Destination, link *buf.Link) error {
 			wrapped := dispatcher.WrapLink(ctx, pm, sm, link)
 			tr := wrapped.Reader.(buf.TimeoutReader)
 			if _, err := tr.ReadMultiBufferTimeout(200 * time.Millisecond); err != buf.ErrReadTimeout {
@@ -520,7 +521,7 @@ func TestDirectTCPSniffEarlyDataWithTrailingWireChunks(t *testing.T) {
 	psk, err := ParseKey(key, 16)
 	common.Must(err)
 
-	ctx := newTestContext()
+	ctx := newTestContext(t)
 	in, err := NewServer(ctx, &ServerConfig{Method: method.Name, Key: key, Email: "coalesced@example.org"})
 	common.Must(err)
 	pm, sm := newStatsManagers(t)
@@ -544,7 +545,7 @@ func TestDirectTCPSniffEarlyDataWithTrailingWireChunks(t *testing.T) {
 	}
 
 	conn := &memConn{Reader: bytes.NewReader(wire.Bytes())}
-	dispatch := &directDispatcher{handle: func(ctx context.Context, _ net.Destination, link *transport.Link) error {
+	dispatch := &directDispatcher{handle: func(ctx context.Context, _ net.Destination, link *buf.Link) error {
 		wrapped := dispatcher.WrapLink(ctx, pm, sm, link)
 		tr := wrapped.Reader.(buf.TimeoutReader)
 
@@ -594,7 +595,10 @@ func BenchmarkDirectTCPWrapLinkEarlyDataSniff(b *testing.B) {
 	psk, err := ParseKey(key, 16)
 	common.Must(err)
 
-	ctx := newTestContext()
+	instance := core.NewInstance(context.Background())
+	instance.Policy = new(policy.Instance)
+	b.Cleanup(func() { instance.Close() })
+	ctx := session.ContextWithInbound(instance.Ctx, &session.Inbound{})
 	pm, sm := newStatsManagers(b)
 	early := []byte("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
 	dest := net.TCPDestination(net.LocalHostIP, 443)
@@ -623,7 +627,7 @@ func BenchmarkDirectTCPWrapLinkEarlyDataSniff(b *testing.B) {
 				b.Fatal(err)
 			}
 			conn := &memConn{Reader: bytes.NewReader(wire.Bytes())}
-			dispatch := &directDispatcher{handle: func(ctx context.Context, _ net.Destination, link *transport.Link) error {
+			dispatch := &directDispatcher{handle: func(ctx context.Context, _ net.Destination, link *buf.Link) error {
 				b.StartTimer()
 				wrapped := dispatcher.WrapLink(ctx, pm, sm, link)
 				tr := wrapped.Reader.(buf.TimeoutReader)
